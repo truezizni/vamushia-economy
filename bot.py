@@ -25,6 +25,31 @@ BANKRUPT_ROLE = int(os.getenv("BANKRUPT_ROLE_ID", "1571181686530773163"))
 RESIDENCE_ROLE_ID = int(os.getenv("RESIDENCE_ROLE_ID") or 0)
 RESIDENCE_ROLE_NAME = os.getenv("RESIDENCE_ROLE_NAME", "ВНЖ")
 
+
+def _env_ints(name: str) -> set[int]:
+    out: set[int] = set()
+    for part in (os.getenv(name) or "").replace(";", ",").split(","):
+        part = part.strip()
+        if part.isdigit():
+            out.add(int(part))
+    return out
+
+
+def _norm_role_name(name) -> str:
+    text = str(name or "").strip().lstrip("@").casefold().replace("ё", "е")
+    cleaned = "".join(ch if ch.isalnum() or ch in " _-" else " " for ch in text)
+    return " ".join(cleaned.split())
+
+
+REGULATOR_ROLE_IDS = _env_ints("REGULATOR_ROLE_IDS")
+REGULATOR_ROLE_NAMES = {
+    _norm_role_name(part)
+    for part in os.getenv(
+        "REGULATOR_ROLE_NAMES", "・Центробанк,💱・Министр финансов"
+    ).split(",")
+    if part.strip()
+}
+
 STYLES = {
     "PRIMARY": discord.ButtonStyle.primary,
     "SECONDARY": discord.ButtonStyle.secondary,
@@ -49,7 +74,7 @@ HELP_PAGES = [
      "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
      "**📖 Разделы помощи**\n"
      "`!хелп` — этот гайд\n"
-     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж`"),
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп рег`"),
     ("budget", "🏛 Госбюджет", "3498db",
      "**`!цб`** — дашборд, 8 страниц с кнопками ◀ ▶\n"
      "**`!цб 0…7`** — открыть страницу\n"
@@ -59,7 +84,7 @@ HELP_PAGES = [
      "ключи: `gdp m2 priv rgov spend co tax cb usd base sync sec1…sec6`\n"
      "**`!цб миграция`** — перенести старые атрибуты Juniper\n"
      "**`!цб население N`** — задать население DS\n\n"
-     "**🔒 Арест — только администрация**\n"
+     "**🔒 Арест — администрация и регуляторы**\n"
      "**`!арест @человек <сумма|все>`** — списать наличные, затем счёт; остаток в резерв\n"
      "**`!арест вернуть @человек <сумма|все>`** — вернуть из резерва наличными"),
     ("wallet", "💵 Баланс и счёт", "2ecc71",
@@ -67,7 +92,7 @@ HELP_PAGES = [
      "совокупный капитал, наличные, резерв, счёт, компании и портфель.\n"
      "Кнопки: «Привязать банк», «Сменить банк», «Отвязать банк».\n\n"
      "**`!банк`** — список банков с лицензией\n"
-     "**`!банк создать <название> [@владелец]`** — создать банк (админ)\n"
+     "**`!банк создать <название> [@владелец]`** — создать банк (админ/регулятор)\n"
      "**`!счёт`** — справка по счёту\n"
      "**`!счёт открыть [ID банка]`** — открыть счёт; без ID — первый банк с лицензией\n"
      "**`!счёт закрыть`** — закрыть счёт (нулевой баланс, без долга)\n"
@@ -85,7 +110,7 @@ HELP_PAGES = [
      "**`!бизреестр <страница>`** — страница реестра\n"
      "**`!бизреестр <ID>`** — карточка компании\n"
      "**`!бизреестр помощь`** — краткая справка\n\n"
-     "**🔒 Администрация**\n"
+     "**🔒 Администрация и регуляторы**\n"
      "**`!бизреестр привязать <ID> [код]`** — привязать лицензию (8 символов)\n"
      "**`!бизреестр закрыть <ID>`** — остановить торги\n"
      "**`!бизреестр открыть <ID>`** — вернуть компанию\n"
@@ -100,7 +125,7 @@ HELP_PAGES = [
      "**`!биржа <ID>`** — карточка акции\n"
      "**`!биржа купить <ID> <кол-во>`** — покупка через банковский счёт\n"
      "**`!биржа продать <ID> <кол-во>`** — продажа\n\n"
-     "**🔒 Администрация**\n"
+     "**🔒 Администрация и регуляторы**\n"
      "**`!биржа старт [дней]`** — открыть сессию (по умолчанию 7)\n"
      "**`!биржа стоп`** — закрыть сессию\n"
      "**`!биржа цена <ID> <+N|-N|=N|+N%|-N%>`** — изменить цену\n\n"
@@ -110,10 +135,24 @@ HELP_PAGES = [
      "**`!внж купить`** — купить ВНЖ\n"
      "Оплата: сначала наличные, затем банковский счёт.\n"
      "После покупки выдаётся роль **ВНЖ**.\n\n"
-     "**🔒 Администрация**\n"
+     "**🔒 Администрация и регуляторы**\n"
      "**`!внж цена <сумма>`** — установить цену\n"
      "**`!внж выдать @человек`** — выдать бесплатно\n"
      "**`!внж забрать @человек`** — отозвать ВНЖ"),
+    ("access", "🔐 Регуляторы", "e74c3c",
+     "**Кто может регулировать**\n"
+     "Администрация сервера и роли **Центробанк** / **Министр финансов**.\n"
+     "Роли настраиваются под любой сервер.\n\n"
+     "**`!рег`** — текущие роли регуляторов\n"
+     "**`!рег роль @роль [@роль…]`** — задать список\n"
+     "**`!рег добавить @роль`** — добавить роль\n"
+     "**`!рег убрать @роль`** — убрать роль\n"
+     "**`!рег сброс`** — вернуть роли по умолчанию\n\n"
+     "**🔒 Только администрация**\n"
+     "**`!выдать <сумма>`** — выдать деньги себе\n"
+     "**`!выдать @человек <сумма>`** — выдать другому\n\n"
+     "Регуляторам доступны: `!цб`, `!арест`, `!банк создать`, "
+     "админ-разделы `!бизреестр` и `!биржа`, `!внж цена/выдать/забрать`."),
 ]
 HELP_ALIASES = {
     "старт": 0, "начало": 0, "0": 0,
@@ -123,6 +162,7 @@ HELP_ALIASES = {
     "бизнес": 3, "бизнесреестр": 3, "бизреестр": 3, "компании": 3, "3": 3,
     "биржа": 4, "акции": 4, "рынок": 4, "4": 4,
     "внж": 5, "вид": 5, "жительство": 5, "5": 5,
+    "рег": 6, "регулятор": 6, "регуляторы": 6, "права": 6, "доступ": 6, "6": 6,
 }
 
 
@@ -145,6 +185,41 @@ def is_admin(member) -> bool:
 
 def has_role(member, role_id: int) -> bool:
     return isinstance(member, discord.Member) and any(r.id == role_id for r in member.roles)
+
+
+def guild_regulator_ids(eco: Economy | None, guild) -> set[int] | None:
+    """Действующие ID ролей-регуляторов для сервера.
+
+    None — настройки нет и сервер не передан. Пустой set — регуляторов нет.
+    """
+    if not guild:
+        return None
+    custom = eco.regulation_roles(guild.id) if eco is not None else None
+    if custom is not None:
+        return set(custom)
+    ids = set(REGULATOR_ROLE_IDS)
+    for role in getattr(guild, "roles", []) or []:
+        if _norm_role_name(getattr(role, "name", "")) in REGULATOR_ROLE_NAMES:
+            ids.add(role.id)
+    return ids
+
+
+def is_regulator(member, eco: Economy | None = None) -> bool:
+    """Администрация или участник с ролью Центробанка/Минфина."""
+    if is_admin(member):
+        return True
+    if not isinstance(member, discord.Member):
+        return False
+    if eco is None:
+        return any(
+            getattr(role, "id", 0) in REGULATOR_ROLE_IDS
+            or _norm_role_name(getattr(role, "name", "")) in REGULATOR_ROLE_NAMES
+            for role in member.roles
+        )
+    ids = guild_regulator_ids(eco, member.guild)
+    if ids is None:
+        return False
+    return any(role.id in ids for role in member.roles)
 
 
 def to_embed(resp: dict) -> discord.Embed:
@@ -301,8 +376,10 @@ class ActionView(discord.ui.View):
 
     def _click(self, cid: str):
         async def callback(inter: discord.Interaction):
-            if cid.startswith("act:") and not is_admin(inter.user):
-                await inter.response.send_message("⛔ Только для администрации.", ephemeral=True)
+            protected = cid.startswith("act:") or cid.startswith("gov_page_")
+            if protected and not is_regulator(inter.user, self.eco):
+                await inter.response.send_message(
+                    "⛔ Только для администрации и регуляторов.", ephemeral=True)
                 return
             resp, events = route_button(self.eco, cid)
             if events:
@@ -397,7 +474,7 @@ class BalanceView(discord.ui.View):
         if not banks:
             return await inter.response.send_message(
                 embed=to_embed(err("❌ Нет банка с лицензией.\n"
-                                   "Админ: `!банк создать <название>`.")), ephemeral=True)
+                                   "Админ/регулятор: `!банк создать <название>`.")), ephemeral=True)
         if len(banks) == 1:
             return await self._apply(inter, banks[0]["key"], False)
         await inter.response.edit_message(
@@ -411,7 +488,7 @@ class BalanceView(discord.ui.View):
         if not banks:
             return await inter.response.send_message(
                 embed=to_embed(err("❌ Нет другого банка с лицензией.\n"
-                                   "Админ: `!банк создать <название>`.")), ephemeral=True)
+                                   "Админ/регулятор: `!банк создать <название>`.")), ephemeral=True)
         if len(banks) == 1:
             return await self._apply(inter, banks[0]["key"], True)
         await inter.response.edit_message(
@@ -563,20 +640,25 @@ class Gov(commands.Cog):
     @commands.command(name="хелп", aliases=["помощь", "команды", "хэлп", "гайд"])
     async def help_cmd(self, ctx, section: str = ""):
         key = section.casefold().replace("ё", "е")
-        page = HELP_ALIASES.get(key, 0)
         if key.isdigit():
             page = max(0, min(int(key) - 1, len(HELP_PAGES) - 1))
+        else:
+            page = HELP_ALIASES.get(key, 0)
         await ctx.send(embed=help_embed(page), view=HelpView(page))
 
     @commands.command(name="цб")
     async def cb(self, ctx, *, args: str = ""):
+        if not is_regulator(ctx.author, self.eco):
+            return await ctx.send(embed=to_embed(err(
+                "⛔ Только для администрации, Центробанка и Минфина.")))
         resp = self.eco.handle("!цб " + args)
         await ctx.send(embed=to_embed(resp), view=ActionView(self.eco, resp) if resp["buttons"] else None)
 
     @commands.command(name="арест")
     async def arrest(self, ctx, *, args: str = ""):
-        if not is_admin(ctx.author):
-            return await ctx.send(embed=to_embed(err("⛔ Команда доступна только администрации.")))
+        if not is_regulator(ctx.author, self.eco):
+            return await ctx.send(embed=to_embed(err(
+                "⛔ Только для администрации, Центробанка и Минфина.")))
         parts = args.split()
         release = bool(parts) and parts[0].lower() == "вернуть"
         if release:
@@ -628,12 +710,13 @@ class Gov(commands.Cog):
             return await ctx.send(embed=discord.Embed(
                 title="🏦 Банки", color=0xF1C40F,
                 description=("`!банк` — список банков с лицензией\n"
-                             "`!банк создать <название> [@владелец]` — создать банк (админ)\n"
+                             "`!банк создать <название> [@владелец]` — создать банк (админ/регулятор)\n"
                              "`!счёт открыть [ID]` — открыть счёт\n"
                              "`!баланс` — профиль и кнопки банка")))
         if sub in ("создать", "открыть"):
-            if not is_admin(ctx.author):
-                return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+            if not is_regulator(ctx.author, self.eco):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Только для администрации и регуляторов.")))
             target = ctx.message.mentions[0] if ctx.message.mentions else ctx.author
             words = [w for w in rest.split() if not w.startswith("<@")]
             name = " ".join(words).strip()[:100]
@@ -671,7 +754,7 @@ class Gov(commands.Cog):
         rows = business.banks(self.eco)
         if not rows:
             desc = ("Активных банков с лицензией нет.\n\n"
-                    "Админ: `!банк создать <название> [@владелец]`")
+                    "Админ/регулятор: `!банк создать <название> [@владелец]`")
         else:
             lines = []
             for b in rows:
@@ -682,6 +765,146 @@ class Gov(commands.Cog):
                     "\n\nОткрыть счёт: `!счёт открыть <ID>`")
         await ctx.send(embed=discord.Embed(title="🏦 Банки", description=desc,
                                            color=0xF1C40F))
+
+    @staticmethod
+    def _role_targets(ctx, text: str):
+        roles = []
+        for role in getattr(ctx.message, "role_mentions", []) or []:
+            if role not in roles and not getattr(role, "is_default", lambda: False)():
+                roles.append(role)
+        for token in text.split():
+            value = token.strip("<@&>").strip()
+            if not value.isdigit() or not ctx.guild:
+                continue
+            role = ctx.guild.get_role(int(value))
+            if role and role not in roles and not getattr(role, "is_default", lambda: False)():
+                roles.append(role)
+        return roles
+
+    def regulator_embed(self, guild) -> discord.Embed:
+        custom = self.eco.regulation_roles(guild.id)
+        ids = guild_regulator_ids(self.eco, guild) or set()
+        lines = []
+        for role_id in sorted(ids):
+            role = guild.get_role(role_id)
+            if role:
+                mention = getattr(role, "mention", f"<@&{role_id}>")
+                lines.append(f"• {mention} · `{role_id}`")
+            else:
+                lines.append(f"• `ID {role_id}` — роль не найдена")
+        if not lines:
+            lines.append("• нет — доступ только у администрации")
+        source = ("настроены вручную для этого сервера" if custom is not None
+                  else "по умолчанию: env + имена ролей")
+        e = discord.Embed(
+            title="🔐 Регуляторы", color=0xE74C3C,
+            description=("Доступ к регулированию имеют администрация и роли:\n"
+                         + "\n".join(lines) +
+                         f"\n\nИсточник: **{source}**\n\n"
+                         "`!рег роль @роль [@роль…]` — задать список\n"
+                         "`!рег добавить @роль` — добавить\n"
+                         "`!рег убрать @роль` — убрать\n"
+                         "`!рег сброс` — вернуть настройки по умолчанию"))
+        e.set_footer(text="Настройка ролей — только администрация")
+        return e
+
+    @commands.command(name="рег", aliases=["регулятор", "регуляторы"])
+    async def regulators(self, ctx, *, args: str = ""):
+        if not is_admin(ctx.author):
+            return await ctx.send(embed=to_embed(err(
+                "⛔ Настройка регуляторов доступна только администрации.")))
+        if not ctx.guild:
+            return await ctx.send(embed=to_embed(err(
+                "Команда работает только на сервере.")))
+        parts = args.split(maxsplit=1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1] if len(parts) > 1 else ""
+
+        if sub in ("", "роли", "список", "статус", "list"):
+            return await ctx.send(embed=self.regulator_embed(ctx.guild))
+
+        if sub in ("помощь", "help"):
+            return await ctx.send(embed=discord.Embed(
+                title="🔐 Регуляторы", color=0xE74C3C,
+                description=("Администрация всегда имеет доступ.\n\n"
+                             "`!рег` — показать роли\n"
+                             "`!рег роль @роль [@роль…]` — задать список\n"
+                             "`!рег добавить @роль` — добавить\n"
+                             "`!рег убрать @роль` — убрать\n"
+                             "`!рег сброс` — вернуть настройки по умолчанию\n\n"
+                             "По умолчанию: роли **Центробанк** и **Министр финансов**.")))
+
+        if sub in ("сброс", "reset"):
+            self.eco.clear_regulation_roles(ctx.guild.id)
+            return await ctx.send(embed=self.regulator_embed(ctx.guild))
+
+        if sub in ("роль", "задать", "set"):
+            roles = self._role_targets(ctx, rest)
+            if not roles:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!рег роль @роль [@роль…]`")))
+            self.eco.set_regulation_roles(ctx.guild.id, [r.id for r in roles])
+            return await ctx.send(embed=self.regulator_embed(ctx.guild))
+
+        if sub in ("добавить", "add"):
+            roles = self._role_targets(ctx, rest)
+            if not roles:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!рег добавить @роль`")))
+            current = set(guild_regulator_ids(self.eco, ctx.guild) or set())
+            self.eco.set_regulation_roles(
+                ctx.guild.id, sorted(current | {r.id for r in roles}))
+            return await ctx.send(embed=self.regulator_embed(ctx.guild))
+
+        if sub in ("убрать", "remove", "удалить"):
+            roles = self._role_targets(ctx, rest)
+            if not roles:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!рег убрать @роль`")))
+            current = set(guild_regulator_ids(self.eco, ctx.guild) or set())
+            self.eco.set_regulation_roles(
+                ctx.guild.id, sorted(current - {r.id for r in roles}))
+            return await ctx.send(embed=self.regulator_embed(ctx.guild))
+
+        return await ctx.send(embed=self.regulator_embed(ctx.guild))
+
+    @commands.command(name="выдать", aliases=["начислить", "выдатьденьги"])
+    async def grant_money(self, ctx, *, args: str = ""):
+        if not is_admin(ctx.author):
+            return await ctx.send(embed=to_embed(err(
+                "⛔ Выдавать деньги может только администрация.")))
+        if not args.strip():
+            return await ctx.send(embed=to_embed(err(
+                "Использование: `!выдать <сумма>` или `!выдать @человек <сумма>`")))
+        target = ctx.message.mentions[0] if ctx.message.mentions else None
+        tokens = [p for p in args.split() if not p.startswith("<@")]
+        if target is None and len(tokens) >= 2 and tokens[0].isdigit():
+            target = await get_member(ctx.guild, int(tokens[0]))
+            if target:
+                tokens = tokens[1:]
+        if target is None:
+            target = ctx.author
+        if getattr(target, "bot", False):
+            return await ctx.send(embed=to_embed(err("Боту деньги не нужны.")))
+        if not tokens:
+            return await ctx.send(embed=to_embed(err(
+                "Укажи сумму: `!выдать [@человек] <сумма>`")))
+        try:
+            amount = parse_amount(tokens[-1])
+            if amount is None:
+                raise ValueError("Укажи сумму числом.")
+            rec = self.eco.grant_money(target.id, amount, admin=ctx.author.id)
+        except (WalletError, ValueError) as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        who = "себе" if target.id == ctx.author.id else f"<@{target.id}>"
+        e = discord.Embed(
+            title="💸 Деньги выданы", color=0x2ECC71,
+            description=(f"Получатель: {who}\n"
+                         f"Сумма: **{fmt(rec['amount'])}**\n"
+                         f"Наличные получателя: {fmt(rec['cash'])}\n"
+                         f"Выдал: <@{ctx.author.id}>"))
+        e.set_footer(text="Только администрация")
+        await ctx.send(embed=e)
 
     @commands.command(name="внж")
     async def residence(self, ctx, *, args: str = ""):
@@ -694,14 +917,15 @@ class Gov(commands.Cog):
                 title="🛂 ВНЖ", color=0xF1C40F,
                 description=("`!внж` — статус и цена\n"
                              "`!внж купить` — купить ВНЖ\n\n"
-                             "Админ:\n"
+                             "Админ/регулятор:\n"
                              "`!внж цена <сумма>`\n"
                              "`!внж выдать @человек`\n"
                              "`!внж забрать @человек`")))
 
         if sub in ("цена", "price"):
-            if not is_admin(ctx.author):
-                return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+            if not is_regulator(ctx.author, self.eco):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Только для администрации и регуляторов.")))
             if not rest.strip():
                 return await ctx.send(embed=discord.Embed(
                     title="🛂 Цена ВНЖ", color=0xF1C40F,
@@ -719,8 +943,9 @@ class Gov(commands.Cog):
                 description=f"Новая цена: **{fmt(price)}**"))
 
         if sub in ("выдать", "grant", "забрать", "revoke"):
-            if not is_admin(ctx.author):
-                return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+            if not is_regulator(ctx.author, self.eco):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Только для администрации и регуляторов.")))
             target = ctx.message.mentions[0] if ctx.message.mentions else None
             words = [w for w in rest.split() if not w.startswith("<@")]
             if target is None and words and words[0].isdigit():
@@ -883,7 +1108,7 @@ class Gov(commands.Cog):
         if not bank or bank["kind"] != "банк" or bank["status"] != "A" or not business.licensed(bank):
             return await ctx.send(embed=to_embed(err(
                 "❌ Нет банка с лицензией.\n"
-                "Админ: `!банк создать <название> [@владелец]`.")))
+                "Админ/регулятор: `!банк создать <название> [@владелец]`.")))
         try:
             self.eco.bind_account(ctx.author.id, bank["key"])
         except AccountError as e:
@@ -958,7 +1183,7 @@ class Gov(commands.Cog):
             if not parts:
                 resp = business.registry(self.eco, 0)
             elif len(business.norm_key(sub)) == 13:
-                resp = business.card(self.eco, sub, is_admin(ctx.author))
+                resp = business.card(self.eco, sub, is_regulator(ctx.author, self.eco))
             elif sub.isdigit():
                 resp = business.registry(self.eco, int(sub) - 1)
             elif sub in ("помощь", "help"):
@@ -966,12 +1191,13 @@ class Gov(commands.Cog):
                         "description": ("`!бизреестр` — реестр компаний\n"
                                         "`!бизреестр <страница>` — страница реестра\n"
                                         "`!бизреестр <ID>` — карточка компании\n\n"
-                                        "Админ: `привязать ID [код]`, `закрыть ID`, `открыть ID`, "
+                                        "Админ/регулятор: `привязать ID [код]`, `закрыть ID`, `открыть ID`, "
                                         "`передать ID @человек`, `пересчитать ID`, `удалить ID`, `очистить`"),
                         "color": "5865F2", "footer": "Государственный реестр компаний", "buttons": []}
             else:
-                if not is_admin(ctx.author):
-                    return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+                if not is_regulator(ctx.author, self.eco):
+                    return await ctx.send(embed=to_embed(err(
+                        "⛔ Только для администрации и регуляторов.")))
                 key = business.norm_key(parts[1]) if len(parts) > 1 else ""
                 if sub == "удалить":
                     c = business.delete(self.eco, key)
@@ -1005,7 +1231,7 @@ class Gov(commands.Cog):
                     resp = business.card(self.eco, c["key"], True)
                 else:
                     resp = err("`!бизреестр [страница|ID]`\n"
-                               "Админ: `удалить`, `очистить`, `привязать ID [код]`, `закрыть`, `открыть`, "
+                               "Админ/регулятор: `удалить`, `очистить`, `привязать ID [код]`, `закрыть`, `открыть`, "
                                "`передать ID @человек`, `пересчитать ID`")
             await ctx.send(embed=to_embed(resp), view=ActionView(self.eco, resp) if resp["buttons"] else None)
         except (business.BusinessError, WalletError, ValueError) as e:
@@ -1023,8 +1249,9 @@ class Gov(commands.Cog):
             elif sub.isdigit():
                 resp = market.quotes(self.eco, int(sub) - 1)
             elif sub in ("старт", "стоп", "цена"):
-                if not is_admin(ctx.author):
-                    return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+                if not is_regulator(ctx.author, self.eco):
+                    return await ctx.send(embed=to_embed(err(
+                        "⛔ Только для администрации и регуляторов.")))
                 if sub == "старт":
                     days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 7
                     until, start = market.open_session(self.eco, days)

@@ -147,13 +147,15 @@ class Economy:
                   "portfolios": {}, "licenses": {}, "market": {},
                   "theft": {"cooldowns": {}, "log": []},
                   "residence": {"price": RESIDENCE_PRICE, "permits": {}},
+                  "regulation": {"guilds": {}}, "grants": [],
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
             for k in ("cfg", "co", "ppl"):
                 self.d[k].update(raw.get(k, {}))
             for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
-                      "portfolios", "licenses", "market", "theft", "residence"):
+                      "portfolios", "licenses", "market", "theft", "residence",
+                      "regulation", "grants"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -522,6 +524,71 @@ class Economy:
             raise ResidenceError("У этого человека нет ВНЖ.")
         self.save()
         return permit
+
+    # ---------- регуляторы ----------
+    def _regulation_state(self):
+        st = self.d.setdefault("regulation", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["regulation"] = st
+        if not isinstance(st.get("guilds"), dict):
+            st["guilds"] = {}
+        return st["guilds"]
+
+    def regulation_roles(self, guild_id):
+        """Явный список ролей сервера или None, если настройки нет."""
+        raw = self._regulation_state().get(str(guild_id))
+        if raw is None:
+            return None
+        if not isinstance(raw, (list, tuple, set)):
+            return []
+        out = []
+        for value in raw:
+            try:
+                role_id = int(value)
+            except (TypeError, ValueError):
+                continue
+            if role_id > 0 and role_id not in out:
+                out.append(role_id)
+        return out
+
+    def set_regulation_roles(self, guild_id, role_ids):
+        ids = []
+        for value in role_ids or ():
+            try:
+                role_id = int(value)
+            except (TypeError, ValueError):
+                continue
+            if role_id > 0 and role_id not in ids:
+                ids.append(role_id)
+        self._regulation_state()[str(guild_id)] = ids
+        self.save()
+        return ids
+
+    def clear_regulation_roles(self, guild_id):
+        had = str(guild_id) in self._regulation_state()
+        self._regulation_state().pop(str(guild_id), None)
+        if had:
+            self.save()
+        return had
+
+    # ---------- выдача денег ----------
+    def grant_money(self, uid, amount, admin=None):
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        acc = self.get_account(uid)
+        acc["cash"] = num(acc["cash"]) + amt
+        log = self.d.setdefault("grants", [])
+        if not isinstance(log, list):
+            log = []
+            self.d["grants"] = log
+        log.append({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "admin": str(admin or ""), "target": str(uid), "amount": amt})
+        del log[:-500]
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "cash": acc["cash"], "uid": str(uid)}
 
     # ---------- расчёт ----------
     def metrics(self):

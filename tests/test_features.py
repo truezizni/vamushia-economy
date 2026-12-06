@@ -276,6 +276,60 @@ class ResidenceTest(Base):
         self.assertIsNotNone(reloaded.residence_of(UID))
 
 
+class RegulationTest(Base):
+    def test_default_is_none(self):
+        self.assertIsNone(self.eco.regulation_roles("123"))
+
+    def test_set_and_persist(self):
+        ids = self.eco.set_regulation_roles("123", [5, "6", 6, 0, "bad", -1])
+        self.assertEqual(ids, [5, 6])
+        self.assertEqual(self.eco.regulation_roles("123"), [5, 6])
+        reloaded = Economy(self.path)
+        self.assertEqual(reloaded.regulation_roles("123"), [5, 6])
+
+    def test_empty_list_is_explicit(self):
+        self.eco.set_regulation_roles("123", [])
+        self.assertEqual(self.eco.regulation_roles("123"), [])
+
+    def test_clear(self):
+        self.eco.set_regulation_roles("123", [5])
+        self.assertTrue(self.eco.clear_regulation_roles("123"))
+        self.assertIsNone(self.eco.regulation_roles("123"))
+        self.assertFalse(self.eco.clear_regulation_roles("123"))
+
+    def test_guilds_are_separate(self):
+        self.eco.set_regulation_roles("111", [5])
+        self.eco.set_regulation_roles("222", [6])
+        self.assertEqual(self.eco.regulation_roles("111"), [5])
+        self.assertEqual(self.eco.regulation_roles("222"), [6])
+
+
+class GrantMoneyTest(Base):
+    def test_grant_to_self_and_other(self):
+        rec = self.eco.grant_money(UID, 1500, admin=OTHER)
+        self.assertEqual(rec["amount"], 1500)
+        self.assertEqual(rec["cash"], 6500)
+        self.assertEqual(self.eco.get_account(UID)["cash"], 6500)
+        self.assertEqual(len(self.eco.d["grants"]), 1)
+        self.assertEqual(self.eco.d["grants"][0]["admin"], OTHER)
+        other = self.eco.grant_money(OTHER, 250, admin=UID)
+        self.assertEqual(other["cash"], 250)
+        self.assertEqual(len(self.eco.d["grants"]), 2)
+
+    def test_grant_persists(self):
+        self.eco.grant_money(UID, 777, admin=OTHER)
+        reloaded = Economy(self.path)
+        self.assertEqual(reloaded.get_account(UID)["cash"], 5777)
+        self.assertEqual(len(reloaded.d["grants"]), 1)
+
+    def test_grant_rejects_bad_amounts(self):
+        with self.assertRaises(ValueError):
+            self.eco.grant_money(UID, 0)
+        with self.assertRaises(ValueError):
+            self.eco.grant_money(UID, -100)
+        self.assertEqual(self.eco.get_account(UID)["cash"], 5000)
+
+
 class BusinessTest(Base):
     data = {"pop": 0, "companies": [], "rich": [], "legacy": {}}
 
