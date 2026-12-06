@@ -1,28 +1,93 @@
 {
- "pop": 120,
- "companies": [
-  {
-   "key": "1234567890123",
-   "type": "банк",
-   "owner": "111111111111111111",
-   "shares": 1000,
-   "price": 250,
-   "license": "AAAA0001",
-   "capital": 5000000,
-   "status": "A",
-   "need": 0
-  }
- ],
- "rich": [
-  {
-   "id": "111111111111111111",
-   "value": 1500000,
-   "cash": 400000,
-   "bank": 900000,
-   "reserve": 200000,
-   "acct": true,
-   "roles": ["owner", "bind", "cit"]
-  }
- ],
- "legacy": {}
+  "pop": 135800000,
+  "cfg": {
+    "gov": 5000000,
+    "tax": 15,
+    "cb": 5,
+    "usd": 100,
+    "base_m": 0,
+    "sync": 1
+  },
+  "companies": [
+    {
+      "key": "1234567890123",
+      "kind": "банк",
+      "owner": "111111111111111111",
+      "name": "Вамушия Банк / Vamushia Bank",
+      "desc": "Государственный банк с лицензией.",
+      "total": 1000,
+      "held": 600,
+      "price": 250,
+      "open_price": 250,
+      "capital": 5000000,
+      "license": "AAAA0001",
+      "need": 0,
+      "status": "A",
+      "low_since": 0,
+      "div": 0,
+      "div_at": 0,
+      "round": 0,
+      "open_session": ""
+    },
+    {
+      "key": "2234567890123",
+      "kind": "производство",
+      "owner": "222222222222222222",
+      "name": "Вамушия Завод / Vamushia Plant",
+      "desc": "Завод без выпущенных акций.",
+      "total": 0,
+      "held": 0,
+      "price": 0,
+      "open_price": 0,
+      "capital": 100,
+      "license": "",
+      "need": 1,
+      "status": "A",
+      "low_since": 0,
+      "div": 0,
+      "div_at": 0,
+      "round": 0,
+      "open_session": ""
+    }
+  ],
+  "accounts": {
+    "111111111111111111": {
+      "cash": 400000,
+      "bank": 900000,
+      "reserve": 0,
+      "acct": true,
+      "bank_id": "1234567890123"
+    }
+  },
+  "portfolios": {
+    "111111111111111111": {
+      "1234567890123": {
+        "qty": 600,
+        "owner": 1,
+        "round": 0
+      }
+    }
+  },
+  "licenses": {
+    "111111111111111111": "AAAA0001"
+  },
+  "market": {
+    "open_until": 0,
+    "start_sum": 0,
+    "start_index": 1000
+  },
+  "rich": [
+    {
+      "id": "111111111111111111",
+      "value": 1300000,
+      "cash": 400000,
+      "bank": 900000,
+      "reserve": 0,
+      "acct": true,
+      "bank_id": "1234567890123",
+      "roles": ["owner", "bind", "cit"]
+    }
+  ],
+  "arrest_log": [],
+  "legacy": {}
 }

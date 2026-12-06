@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 RP_POP = 135_800_000
@@ -80,16 +81,47 @@ def clamp(v, lo=0.0, hi=100.0):
     return max(lo, min(hi, v))
 
 
+class WalletError(Exception):
+    """Ошибка операции с кошельком."""
+
+
+class InsufficientFunds(WalletError):
+    def __init__(self, available):
+        self.available = available
+        super().__init__(f"недостаточно средств: {available}")
+
+
+class AccountError(WalletError):
+    """Ошибка банковского счёта."""
+
+
+def parse_amount(text):
+    """'все' -> None, иначе сумма целым числом. Бросает ValueError."""
+    t = str(text).strip().lower().replace(" ", "").replace(",", ".")
+    if t in ("все", "all", "*"):
+        return None
+    try:
+        value = float(t)
+    except ValueError:
+        raise ValueError("Укажи сумму числом или `все`.") from None
+    if value <= 0:
+        raise ValueError("Сумма должна быть больше нуля.")
+    return round(value)
+
+
 class Economy:
     def __init__(self, path="gov_data.json"):
         self.path = Path(path)
         self.d = {"cfg": dict(CFG), "co": dict(CO), "ppl": dict(PPL),
-                  "companies": [], "rich": [], "pop": 0, "legacy": {}}
+                  "companies": [], "rich": [], "accounts": {}, "arrest_log": [],
+                  "portfolios": {}, "licenses": {}, "market": {},
+                  "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
             for k in ("cfg", "co", "ppl"):
                 self.d[k].update(raw.get(k, {}))
-            for k in ("companies", "rich", "pop", "legacy"):
+            for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
+                      "portfolios", "licenses", "market"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -103,14 +135,15 @@ class Economy:
         capital = mcap = ps = 0.0
         pc = 0
         rows = sorted(self.d["companies"],
-                      key=lambda c: num(c.get("price")) * num(c.get("shares")), reverse=True)
+                      key=lambda c: num(c.get("price")) * num(c.get("total", c.get("shares"))), reverse=True)
         for c in rows:
             if len(str(c.get("owner", "")).strip()) >= 17:
                 owners += 1
-            if str(c.get("type", "")) == "банк":
+            if str(c.get("kind", c.get("type", ""))) == "банк":
                 banks += 1
+            total = num(c.get("total", c.get("shares")))
             capital += num(c.get("capital"))
-            mcap += num(c.get("price")) * num(c.get("shares"))
+            mcap += num(c.get("price")) * total
             if str(c.get("status", "A")) == "C":
                 auction += 1
             elif len(str(c.get("license", ""))) == 8 and num(c.get("need")) == 0:
@@ -127,19 +160,37 @@ class Economy:
         return self.d["co"]
 
     def refresh_people(self):
-        rows = sorted(self.d["rich"], key=lambda r: num(r.get("value")), reverse=True)[:25]
-        tot = mx = cash = bank = res = 0.0
-        owner = bind = bind_req = cit = foreign = borrow = tracked = 0
-        for r in rows:
-            v = num(r.get("value"))
-            tot += v
-            mx = max(mx, v)
+        accounts = self.d.get("accounts", {})
+        rich_rows = {str(r.get("id")): r for r in self.d.get("rich", [])}
+        values = {uid: num(r.get("value")) for uid, r in rich_rows.items()}
+        for uid, acc in accounts.items():
+            uid = str(uid)
+            values[uid] = (num(acc.get("cash")) + num(acc.get("bank"))
+                           + num(acc.get("reserve")))
+        top = sorted(values.items(), key=lambda kv: kv[1], reverse=True)[:25]
+        tot = sum(v for _, v in top)
+        mx = max((v for _, v in top), default=0.0)
+        cash = bank = res = 0.0
+        owner = bind = bind_req = cit = foreign = borrow = 0
+        for acc in accounts.values():
+            cash += num(acc.get("cash"))
+            bank += num(acc.get("bank"))
+            res += num(acc.get("reserve"))
+            if acc.get("acct") or str(acc.get("bank_id", "")):
+                bind += 1
+        for uid, r in rich_rows.items():
+            if uid in accounts:
+                continue
+            v = values[uid]
             cash += num(r.get("cash"), v) if r.get("cash") not in (None, "") else v
             bank += num(r.get("bank"))
             res += num(r.get("reserve"))
             if r.get("acct"):
                 bind += 1
-            tracked += 1
+        for uid, _ in top:
+            r = rich_rows.get(uid)
+            if not r:
+                continue
             roles = r.get("roles") or []
             owner += "owner" in roles
             bind_req += "bind" in roles
@@ -148,11 +199,11 @@ class Economy:
             borrow += "borrow" in roles
         if cash == 0 and bank == 0 and tot > 0:
             cash = tot
-        self.d["ppl"] = {"rich_tot": tot, "rich_cnt": len(rows), "rich_max": mx,
+        self.d["ppl"] = {"rich_tot": tot, "rich_cnt": len(top), "rich_max": mx,
                          "cash": cash, "bank": bank, "reserve": res,
                          "role_owner": owner, "bind": bind, "bind_req": bind_req,
                          "cit": cit, "foreign": foreign, "borrow": borrow,
-                         "tracked": tracked}
+                         "tracked": len(top)}
         self.save()
         return self.d["ppl"]
 
@@ -178,6 +229,96 @@ class Economy:
         self.d["cfg"][attr] = int(num(value)) if attr == "sync" else num(value)
         self.save()
         return attr, self.d["cfg"][attr]
+
+    def _bank_name(self, key):
+        for c in self.d.get("companies", []):
+            if str(c.get("key")) == str(key):
+                return str(c.get("name") or c.get("key"))
+        return str(key or "банк")
+
+    # ---------- кошельки ----------
+    def get_account(self, uid):
+        uid = str(uid)
+        accs = self.d.setdefault("accounts", {})
+        if uid not in accs:
+            acc = {"cash": 0.0, "bank": 0.0, "reserve": 0.0, "acct": False, "bank_id": ""}
+            for r in self.d.get("rich", []):
+                if str(r.get("id")) == uid:
+                    acc["cash"] = num(r.get("cash"), num(r.get("value")))
+                    acc["bank"] = num(r.get("bank"))
+                    acc["reserve"] = num(r.get("reserve"))
+                    acc["acct"] = bool(r.get("acct"))
+                    acc["bank_id"] = str(r.get("bank_id", ""))
+                    break
+            accs[uid] = acc
+        acc = accs[uid]
+        for k in ("cash", "bank", "reserve"):
+            acc[k] = num(acc.get(k))
+        acc["acct"] = bool(acc.get("acct"))
+        acc["bank_id"] = str(acc.get("bank_id", ""))
+        return acc
+
+    def _wallet_log(self, admin, uid, amount, release):
+        log = self.d.setdefault("arrest_log", [])
+        log.append({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "admin": str(admin or ""), "target": str(uid),
+                    "amount": amount, "release": bool(release)})
+        del log[:-500]
+
+    def arrest(self, uid, amount=None, admin=None):
+        acc = self.get_account(uid)
+        available = num(acc["cash"]) + num(acc["bank"])
+        amt = round(available) if amount is None else round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        if amt > round(available):
+            raise InsufficientFunds(available)
+        take_cash = min(num(acc["cash"]), amt)
+        take_bank = amt - take_cash
+        acc["cash"] = num(acc["cash"]) - take_cash
+        acc["bank"] = num(acc["bank"]) - take_bank
+        acc["reserve"] = num(acc["reserve"]) + amt
+        self._wallet_log(admin, uid, amt, False)
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "cash": take_cash, "bank": take_bank,
+                "reserve": acc["reserve"], "release": False}
+
+    def release(self, uid, amount=None, admin=None):
+        acc = self.get_account(uid)
+        reserve = num(acc["reserve"])
+        amt = round(reserve) if amount is None else round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        if amt > round(reserve):
+            raise InsufficientFunds(reserve)
+        acc["reserve"] = reserve - amt
+        acc["cash"] = num(acc["cash"]) + amt
+        self._wallet_log(admin, uid, amt, True)
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "cash": amt, "bank": 0,
+                "reserve": acc["reserve"], "release": True}
+
+    def close_account(self, uid):
+        acc = self.get_account(uid)
+        if not acc["acct"]:
+            raise AccountError("У тебя нет открытого банковского счёта.")
+        bal = num(acc["bank"])
+        if bal > 0:
+            raise AccountError(
+                f"Перед закрытием сними все деньги: `!счёт снять {n0(bal)}`.\n"
+                f"Сейчас на счёте: **{fmt(bal)}**.")
+        if bal < 0:
+            raise AccountError(
+                f"У тебя долг по счёту: **{fmt(-bal)}**.\n"
+                f"Погаси: `!счёт пополнить {n0(-bal)}`.\nЗакрыть счёт с долгом нельзя.")
+        bank = self._bank_name(acc.get("bank_id", ""))
+        acc["acct"] = False
+        acc["bank_id"] = ""
+        acc["bank"] = 0.0
+        self.save()
+        return bank
 
     # ---------- расчёт ----------
     def metrics(self):
@@ -279,7 +420,8 @@ class Economy:
         m = self.metrics()
         page = page % 8
         prev, nxt = (page - 1) % 8, (page + 1) % 8
-        btns = [("SECONDARY", f"gov_page_{prev}", "◀"), ("PRIMARY", f"gov_page_{nxt}", "▶")]
+        btns = [{"id": f"gov_page_{prev}", "label": "◀", "style": "SECONDARY"},
+                {"id": f"gov_page_{nxt}", "label": "▶", "style": "PRIMARY"}]
         if page == 0:
             return self.msg("🏛 Госбюджет",
                 f"M2 **{fmt(m['M2'])}** · ВВП **{fmt(m['gdp'])}**\n"

@@ -1,0 +1,295 @@
+# -*- coding: utf-8 -*-
+"""Тесты кошельков, реестра компаний и биржи."""
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import business
+import market
+from economy import AccountError, Economy, InsufficientFunds
+
+UID = "1" * 18
+OTHER = "2" * 18
+BANK_KEY = "1234567890123"
+
+
+def company(**over):
+    base = {
+        "key": BANK_KEY, "kind": "банк", "owner": UID, "name": "Тест-банк",
+        "desc": "Тестовый банк", "total": 1000, "held": 0, "price": 100,
+        "open_price": 100, "capital": 50000, "license": "LIC00001",
+        "need": 0, "status": "A", "low_since": 0, "div": 0, "div_at": 0,
+        "round": 0, "open_session": "",
+    }
+    base.update(over)
+    return base
+
+
+def sample(**over):
+    data = {
+        "pop": 100,
+        "companies": [company()],
+        "rich": [{"id": UID, "value": 1005000, "cash": 5000, "bank": 1000000,
+                  "reserve": 0, "acct": True, "bank_id": BANK_KEY,
+                  "roles": ["owner", "bind", "cit"]}],
+        "accounts": {}, "portfolios": {}, "licenses": {}, "market": {},
+        "legacy": {},
+    }
+    data.update(over)
+    return data
+
+
+class Base(unittest.TestCase):
+    data = None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "gov.json"
+        data = self.data if self.data is not None else sample()
+        self.path.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        self.eco = Economy(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class WalletTest(Base):
+    def test_arrest_takes_cash_then_bank(self):
+        rec = self.eco.arrest(UID, 5200, admin=OTHER)
+        acc = self.eco.get_account(UID)
+        self.assertEqual(rec["amount"], 5200)
+        self.assertEqual(rec["cash"], 5000)
+        self.assertEqual(rec["bank"], 200)
+        self.assertEqual(acc["cash"], 0)
+        self.assertEqual(acc["bank"], 999800)
+        self.assertEqual(acc["reserve"], 5200)
+        self.assertTrue(acc["acct"])
+        self.assertEqual(len(self.eco.d["arrest_log"]), 1)
+
+    def test_arrest_all_and_release(self):
+        rec = self.eco.arrest(UID)
+        self.assertEqual(rec["amount"], 1005000)
+        self.assertEqual(self.eco.get_account(UID)["bank"], 0)
+        back = self.eco.release(UID, 5000)
+        acc = self.eco.get_account(UID)
+        self.assertEqual(back["amount"], 5000)
+        self.assertEqual(acc["cash"], 5000)
+        self.assertEqual(acc["reserve"], 1000000)
+        self.assertEqual(len(self.eco.d["arrest_log"]), 2)
+        self.assertTrue(self.eco.d["arrest_log"][-1]["release"])
+
+    def test_arrest_insufficient(self):
+        with self.assertRaises(InsufficientFunds):
+            self.eco.arrest(UID, 2000000)
+        with self.assertRaises(ValueError):
+            self.eco.arrest(UID, 0)
+        with self.assertRaises(InsufficientFunds):
+            self.eco.release(UID, 1)
+
+    def test_close_account(self):
+        with self.assertRaises(AccountError):
+            self.eco.close_account(UID)  # на счёте есть деньги
+        acc = self.eco.get_account(UID)
+        acc["bank"] = 0.0
+        self.assertEqual(self.eco.close_account(UID), "Тест-банк")
+        acc = self.eco.get_account(UID)
+        self.assertFalse(acc["acct"])
+        self.assertEqual(acc["bank_id"], "")
+
+    def test_close_account_with_debt(self):
+        self.eco.get_account(UID)["bank"] = -50
+        with self.assertRaises(AccountError):
+            self.eco.close_account(UID)
+
+    def test_close_account_without_account(self):
+        with self.assertRaises(AccountError):
+            self.eco.close_account(OTHER)
+
+    def test_people_uses_account_balances(self):
+        acc = self.eco.get_account(UID)
+        acc["cash"], acc["bank"], acc["reserve"] = 100.0, 200.0, 300.0
+        p = self.eco.refresh_people()
+        self.assertEqual(p["rich_tot"], 600)
+        self.assertEqual((p["cash"], p["bank"], p["reserve"]), (100, 200, 300))
+        self.assertEqual(p["rich_max"], 600)
+
+
+class BusinessTest(Base):
+    data = {"pop": 0, "companies": [], "rich": [], "legacy": {}}
+
+    def add(self, **over):
+        return business.add(self.eco, company(**over))
+
+    def test_bind_license(self):
+        self.add(license="", need=1)
+        c = business.bind(self.eco, BANK_KEY, " abcd1234 ")
+        self.assertEqual(c["license"], "ABCD1234")
+        self.assertEqual(c["need"], 0)
+        self.assertEqual(self.eco.d["licenses"][UID], "ABCD1234")
+
+    def test_bind_rejects_bad_code(self):
+        self.add(license="", need=1)
+        with self.assertRaises(business.BusinessError):
+            business.bind(self.eco, BANK_KEY, "SHORT")
+
+    def test_status(self):
+        self.add()
+        c = business.set_status(self.eco, BANK_KEY, True)
+        self.assertEqual(c["status"], "C")
+        c = business.set_status(self.eco, BANK_KEY, False)
+        self.assertEqual(c["status"], "A")
+        self.assertEqual(c["low_since"], 0)
+
+    def test_transfer(self):
+        self.add()
+        c, old = business.transfer(self.eco, BANK_KEY, OTHER)
+        self.assertEqual(c["owner"], OTHER)
+        self.assertEqual(c["need"], 1)
+        self.assertEqual(old, UID)
+        self.assertEqual(business.find(self.eco, BANK_KEY)["owner"], OTHER)
+
+    def test_recount_empty_company(self):
+        self.add(total=0, held=0, price=0, capital=0, license="")
+        c = business.recount(self.eco, BANK_KEY)
+        self.assertEqual((c["total"], c["held"], c["price"]), (1000, 600, 100))
+        self.assertEqual(c["capital"], business.MINCAP)
+
+    def test_tick_closes_low_capital(self):
+        self.add(capital=50)
+        self.assertTrue(business.tick(self.eco))
+        c = business.find(self.eco, BANK_KEY)
+        self.assertGreater(c["low_since"], 0)
+        self.assertEqual(c["status"], "A")
+        self.eco.d["companies"][0]["low_since"] = int(time.time() * 1000) - business.WEEK_MS - 1
+        self.assertTrue(business.tick(self.eco))
+        self.assertEqual(business.find(self.eco, BANK_KEY)["status"], "C")
+
+    def test_delete_cleans_portfolios(self):
+        self.add()
+        self.eco.d["portfolios"] = {UID: {BANK_KEY: {"qty": 10, "owner": 1, "round": 0}}}
+        c = business.delete(self.eco, "  " + BANK_KEY.lower() + " ")
+        self.assertEqual(c["key"], BANK_KEY)
+        self.assertIsNone(business.find(self.eco, BANK_KEY))
+        self.assertNotIn(BANK_KEY, self.eco.d["portfolios"][UID])
+
+    def test_cleanup(self):
+        self.add()
+        self.eco.d["companies"].append(company(key="9999999999999", owner="", total=0))
+        self.assertEqual(business.cleanup(self.eco), 1)
+        self.assertEqual(len(self.eco.d["companies"]), 1)
+
+    def test_card_buttons(self):
+        self.add()
+        back = business.card(self.eco, BANK_KEY, False)["buttons"]
+        self.assertEqual([b["id"] for b in back], ["reg:0"])
+        admin = business.card(self.eco, BANK_KEY, True)["buttons"]
+        self.assertIn("reg:0", [b["id"] for b in admin])
+        self.assertTrue(any(b["id"].startswith("act:") for b in admin))
+
+    def test_legacy_fields(self):
+        c = business.canon({"key": "abc", "type": "банк", "shares": 100, "price": 5})
+        self.assertEqual((c["key"], c["kind"], c["total"], c["held"]), ("ABC", "банк", 100, 0))
+
+
+class MarketTest(Base):
+    def test_open_session_sets_prices_and_index(self):
+        until, start = market.open_session(self.eco, 7)
+        self.assertGreater(until, int(time.time() * 1000))
+        self.assertEqual(start, 100)
+        self.assertTrue(market.is_open(self.eco))
+        idx = market.index(self.eco)
+        self.assertAlmostEqual(idx["value"], 1000.0)
+        self.assertAlmostEqual(idx["change"], 0.0)
+        c = business.find(self.eco, BANK_KEY)
+        self.assertEqual(c["open_price"], 100)
+        self.assertEqual(c["open_session"], str(until))
+
+    def test_buy_and_sell(self):
+        market.open_session(self.eco, 7)
+        r = market.buy(self.eco, UID, BANK_KEY, 100)
+        acc = self.eco.get_account(UID)
+        c = business.find(self.eco, BANK_KEY)
+        h = market.holding(self.eco, UID, BANK_KEY)
+
+        self.assertIn("Покупка", r["title"])
+        self.assertEqual(c["held"], 100)
+        self.assertEqual(c["price"], 111)
+        self.assertEqual(c["capital"], 60550)
+        self.assertEqual(h["qty"], 100)
+        self.assertEqual(acc["bank"], 1000000 - 10656)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 106)
+        self.assertEqual(self.eco.d["cfg"]["led_c"], 1)
+        self.assertAlmostEqual(market.index(self.eco)["value"], 1110.0)
+
+        r = market.sell(self.eco, UID, BANK_KEY, 40)
+        acc = self.eco.get_account(UID)
+        c = business.find(self.eco, BANK_KEY)
+        h = market.holding(self.eco, UID, BANK_KEY)
+
+        self.assertIn("Продажа", r["title"])
+        self.assertEqual(h["qty"], 60)
+        self.assertEqual(c["held"], 60)
+        self.assertEqual(c["price"], 107)
+        self.assertEqual(c["capital"], 60550 - 4360)
+        self.assertEqual(acc["bank"], 1000000 - 10656 + 4316)
+
+    def test_buy_limits(self):
+        market.open_session(self.eco, 7)
+        with self.assertRaises(business.BusinessError):
+            market.buy(self.eco, UID, BANK_KEY, 1001)
+        with self.assertRaises(business.BusinessError):
+            market.buy(self.eco, UID, BANK_KEY, 0)
+        market.stop_session(self.eco)
+        with self.assertRaises(business.BusinessError):
+            market.buy(self.eco, UID, BANK_KEY, 1)
+
+    def test_buy_needs_bank_account(self):
+        market.open_session(self.eco, 7)
+        self.eco.get_account(UID)["acct"] = False
+        with self.assertRaises(business.BusinessError):
+            market.buy(self.eco, UID, BANK_KEY, 1)
+
+    def test_control_transfer(self):
+        self.eco.d["companies"][0]["owner"] = OTHER
+        self.eco.get_account(UID)["bank"] = 1000000
+        market.open_session(self.eco, 7)
+        r = market.buy(self.eco, UID, BANK_KEY, 600)
+        c = business.find(self.eco, BANK_KEY)
+        self.assertEqual(c["owner"], UID)
+        self.assertEqual(c["need"], 1)
+        self.assertEqual(r["events"]["new_owner"], UID)
+        self.assertEqual(r["events"]["old_owner"], OTHER)
+        self.assertEqual(market.holding(self.eco, OTHER, BANK_KEY)["owner"], 0)
+
+    def test_set_price(self):
+        self.assertEqual(market.set_price(self.eco, BANK_KEY, "+10")["title"], "🛠 Цена")
+        self.assertEqual(business.find(self.eco, BANK_KEY)["price"], 110)
+        market.set_price(self.eco, BANK_KEY, "+10%")
+        self.assertEqual(business.find(self.eco, BANK_KEY)["price"], 121)
+        market.set_price(self.eco, BANK_KEY, "-10%")
+        self.assertEqual(business.find(self.eco, BANK_KEY)["price"], 109)
+        market.set_price(self.eco, BANK_KEY, "=50")
+        self.assertEqual(business.find(self.eco, BANK_KEY)["price"], 50)
+        market.set_price(self.eco, BANK_KEY, "=0")
+        self.assertEqual(business.find(self.eco, BANK_KEY)["price"], 1)
+        with self.assertRaises(business.BusinessError):
+            market.set_price(self.eco, BANK_KEY, "+abc")
+        with self.assertRaises(business.BusinessError):
+            market.set_price(self.eco, BANK_KEY, "+")
+
+    def test_frozen_company_cannot_trade(self):
+        market.open_session(self.eco, 7)
+        business.set_status(self.eco, BANK_KEY, True)
+        with self.assertRaises(business.BusinessError):
+            market.buy(self.eco, UID, BANK_KEY, 1)
+        business.set_status(self.eco, BANK_KEY, False)
+        c = self.eco.d["companies"][0]
+        c["need"] = 1
+        with self.assertRaises(business.BusinessError):
+            market.buy(self.eco, UID, BANK_KEY, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

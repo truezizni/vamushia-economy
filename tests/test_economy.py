@@ -59,6 +59,8 @@ class EconomyTest(unittest.TestCase):
             r = self.eco.render(page)
             self.assertTrue(r["title"])
             self.assertEqual(len(r["buttons"]), 2)
+            self.assertIn("id", r["buttons"][0])
+            self.assertEqual(r["buttons"][0]["style"], "SECONDARY")
 
     def test_rp(self):
         attr, value = self.eco.set_rp("gdp", "100")
