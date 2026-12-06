@@ -346,6 +346,21 @@ class Economy:
         self.save()
         return bank
 
+    def bind_account(self, uid, bank_key, switch=False):
+        acc = self.get_account(uid)
+        if switch and not acc["acct"]:
+            raise AccountError("Сначала привяжи банк.")
+        if not switch and acc["acct"]:
+            raise AccountError("У тебя уже открыт счёт.")
+        if switch and str(acc["bank_id"]) == str(bank_key):
+            raise AccountError("Счёт уже привязан к этому банку.")
+        if not acc["acct"]:
+            acc["bank"] = max(0.0, num(acc["bank"]))
+        acc["acct"] = True
+        acc["bank_id"] = str(bank_key)
+        self.save()
+        return acc
+
     # ---------- воровство ----------
     def _theft_state(self):
         st = self.d.setdefault("theft", {})

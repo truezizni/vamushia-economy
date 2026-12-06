@@ -29,6 +29,95 @@ STYLES = {
     "DANGER": discord.ButtonStyle.danger,
 }
 
+HELP_PAGES = [
+    ("start", "🧭 Старт", "3498db",
+     "**Префикс команд:** `!`\n"
+     "**Валюта:** виртуальные рубли (**в.р.**)\n\n"
+     "**🚀 Как начать**\n"
+     "1. `!баланс` — профиль, капитал и кнопки банка\n"
+     "2. `!счёт открыть` — привязать банковский счёт\n"
+     "3. `!счёт пополнить <сумма|все>` — внести наличные\n"
+     "4. `!биржа 1` — котировки и Индекс-5\n"
+     "5. `!бизреестр` — компании сервера\n\n"
+     "**📌 Важно**\n"
+     "• Банкротам запрещены все экономические операции.\n"
+     "• Кнопки живут 15 минут: после рестарта открой сообщение заново.\n"
+     "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
+     "**📖 Разделы помощи**\n"
+     "`!хелп` — этот гайд\n"
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа`"),
+    ("budget", "🏛 Госбюджет", "3498db",
+     "**`!цб`** — дашборд, 8 страниц с кнопками ◀ ▶\n"
+     "**`!цб 0…7`** — открыть страницу\n"
+     "**`!цб ко`** — пересчитать компании\n"
+     "**`!цб люди`** — пересчитать богатство и роли (топ-25)\n"
+     "**`!цб рп <ключ> <значение>`** — служебные РП-показатели\n"
+     "ключи: `gdp m2 priv rgov spend co tax cb usd base sync sec1…sec6`\n"
+     "**`!цб миграция`** — перенести старые атрибуты Juniper\n"
+     "**`!цб население N`** — задать население DS\n\n"
+     "**🔒 Арест — только администрация**\n"
+     "**`!арест @человек <сумма|все>`** — списать наличные, затем счёт; остаток в резерв\n"
+     "**`!арест вернуть @человек <сумма|все>`** — вернуть из резерва наличными"),
+    ("wallet", "💵 Баланс и счёт", "2ecc71",
+     "**`!баланс`** — финансовый профиль:\n"
+     "совокупный капитал, наличные, резерв, счёт, компании и портфель.\n"
+     "Кнопки: «Привязать банк», «Сменить банк», «Отвязать банк».\n\n"
+     "**`!счёт`** — справка по счёту\n"
+     "**`!счёт открыть [ID банка]`** — открыть счёт; без ID — первый банк с лицензией\n"
+     "**`!счёт закрыть`** — закрыть счёт (нулевой баланс, без долга)\n"
+     "**`!счёт снять <сумма|все>`** — снять со счёта\n"
+     "**`!счёт пополнить <сумма|все>`** — внести наличные\n\n"
+     "**🕵️ Воровство**\n"
+     "**`!украсть @человек <сумма|все>`** (алиасы `!ограбить`, `!воровство`)\n"
+     "• крадутся только наличные; счёт и резерв защищены\n"
+     "• минимум 100 в.р.\n"
+     "• шанс 70% на маленькую сумму → 30% на все деньги\n"
+     "• кулдаун 10 минут\n"
+     "• при провале компенсация жертве: 25% суммы, минимум 100 в.р. (наличные → счёт)"),
+    ("business", "🏢 Бизнес", "9b59b6",
+     "**`!бизреестр`** — реестр компаний\n"
+     "**`!бизреестр <страница>`** — страница реестра\n"
+     "**`!бизреестр <ID>`** — карточка компании\n"
+     "**`!бизреестр помощь`** — краткая справка\n\n"
+     "**🔒 Администрация**\n"
+     "**`!бизреестр привязать <ID> [код]`** — привязать лицензию (8 символов)\n"
+     "**`!бизреестр закрыть <ID>`** — остановить торги\n"
+     "**`!бизреестр открыть <ID>`** — вернуть компанию\n"
+     "**`!бизреестр передать <ID> @человек`** — сменить владельца\n"
+     "**`!бизреестр пересчитать <ID>`** — выдать акции без выпуска\n"
+     "**`!бизреестр удалить <ID>`** — удалить компанию\n"
+     "**`!бизреестр очистить`** — убрать компании без владельца и акций\n\n"
+     "Компания без лицензии заморожена. При капитале ниже 100 в.р. закрывается через неделю."),
+    ("market", "📊 Биржа", "f1c40f",
+     "**`!биржа`** — помощь по бирже\n"
+     "**`!биржа 1`** — котировки и Индекс-5\n"
+     "**`!биржа <ID>`** — карточка акции\n"
+     "**`!биржа купить <ID> <кол-во>`** — покупка через банковский счёт\n"
+     "**`!биржа продать <ID> <кол-во>`** — продажа\n\n"
+     "**🔒 Администрация**\n"
+     "**`!биржа старт [дней]`** — открыть сессию (по умолчанию 7)\n"
+     "**`!биржа стоп`** — закрыть сессию\n"
+     "**`!биржа цена <ID> <+N|-N|=N|+N%|-N%>`** — изменить цену\n\n"
+     "Комиссия 1% уходит в госбюджет. Покупка более 50% акций передаёт контроль над компанией; лицензию нужно привязать заново. Индекс-5 = 1000 × текущая сумма топ-5 / сумма топ-5 на открытии."),
+]
+HELP_ALIASES = {
+    "старт": 0, "начало": 0, "0": 0,
+    "бюджет": 1, "госбюджет": 1, "цб": 1, "арест": 1, "1": 1,
+    "баланс": 2, "счёт": 2, "счет": 2, "деньги": 2, "воровство": 2,
+    "украсть": 2, "2": 2,
+    "бизнес": 3, "бизнесреестр": 3, "бизреестр": 3, "компании": 3, "3": 3,
+    "биржа": 4, "акции": 4, "рынок": 4, "4": 4,
+}
+
+
+def help_embed(page=0) -> discord.Embed:
+    page = max(0, min(int(page), len(HELP_PAGES) - 1))
+    _, title, color, body = HELP_PAGES[page]
+    e = discord.Embed(title=f"📖 Помощь · {title}", description=body,
+                      color=int(color, 16))
+    e.set_footer(text=f"Страница {page + 1}/{len(HELP_PAGES)} · листай кнопками ◀ ▶")
+    return e
+
 
 def is_admin(member) -> bool:
     if not isinstance(member, discord.Member):
@@ -177,26 +266,233 @@ class ActionView(discord.ui.View):
         return callback
 
 
+class BankPickerView(discord.ui.View):
+    def __init__(self, cog, member, banks, switch):
+        super().__init__(timeout=900)
+        self.cog = cog
+        self.member = member
+        self.switch = switch
+        options = [
+            discord.SelectOption(
+                label=(b["name"].split(" / ")[0] or b["key"])[:100],
+                value=b["key"],
+                description=f"ID {b['key']}",
+            )
+            for b in banks[:25]
+        ]
+        select = discord.ui.Select(placeholder="Выбери банк", options=options)
+        select.callback = self._pick
+        self.add_item(select)
+        back = discord.ui.Button(label="Назад", style=discord.ButtonStyle.secondary, emoji="◀️")
+        back.callback = self._back
+        self.add_item(back)
+
+    async def _pick(self, inter: discord.Interaction):
+        if inter.user.id != self.member.id:
+            return await inter.response.send_message("⛔ Это чужой профиль.", ephemeral=True)
+        if has_role(inter.user, BANKRUPT_ROLE):
+            return await inter.response.send_message(
+                "❌ Ты банкрот. Все экономические операции заблокированы.", ephemeral=True)
+        key = (inter.data.get("values") or [""])[0]
+        try:
+            self.cog.eco.bind_account(self.member.id, key, switch=self.switch)
+            await self.cog.grant_bank_role(inter.user)
+        except (AccountError, WalletError, ValueError) as e:
+            return await inter.response.send_message(
+                embed=to_embed(err(str(e))), ephemeral=True)
+        await inter.response.edit_message(
+            embed=self.cog.balance_embed(self.member),
+            view=BalanceView(self.cog, self.member))
+
+    async def _back(self, inter: discord.Interaction):
+        if inter.user.id != self.member.id:
+            return await inter.response.send_message("⛔ Это чужой профиль.", ephemeral=True)
+        await inter.response.edit_message(
+            embed=self.cog.balance_embed(self.member),
+            view=BalanceView(self.cog, self.member))
+
+
+class BalanceView(discord.ui.View):
+    def __init__(self, cog, member):
+        super().__init__(timeout=900)
+        self.cog = cog
+        self.member = member
+        acc = cog.eco.get_account(member.id)
+        has_acct = bool(acc["acct"])
+        self.add_item(self._button("Привязать банк", "bal:bind",
+                                   discord.ButtonStyle.primary, not has_acct))
+        self.add_item(self._button("Сменить банк", "bal:switch",
+                                   discord.ButtonStyle.secondary, has_acct))
+        self.add_item(self._button("Отвязать банк", "bal:unbind",
+                                   discord.ButtonStyle.danger, has_acct))
+
+    def _button(self, label, cid, style, enabled):
+        btn = discord.ui.Button(label=label, custom_id=cid, style=style,
+                                disabled=not enabled)
+        btn.callback = self._click(cid)
+        return btn
+
+    def _click(self, cid):
+        async def callback(inter: discord.Interaction):
+            if inter.user.id != self.member.id:
+                return await inter.response.send_message("⛔ Это чужой профиль.", ephemeral=True)
+            if has_role(inter.user, BANKRUPT_ROLE):
+                return await inter.response.send_message(
+                    "❌ Ты банкрот. Все экономические операции заблокированы.", ephemeral=True)
+            if cid == "bal:bind":
+                await self._bind(inter)
+            elif cid == "bal:switch":
+                await self._switch(inter)
+            else:
+                await self._unbind(inter)
+        return callback
+
+    async def _bind(self, inter: discord.Interaction):
+        banks = business.banks(self.cog.eco)
+        if not banks:
+            return await inter.response.send_message(
+                embed=to_embed(err("❌ Нет доступного банка с лицензией.")), ephemeral=True)
+        if len(banks) == 1:
+            return await self._apply(inter, banks[0]["key"], False)
+        await inter.response.edit_message(
+            embed=self.cog.bank_picker_embed(self.member, False),
+            view=BankPickerView(self.cog, self.member, banks, False))
+
+    async def _switch(self, inter: discord.Interaction):
+        acc = self.cog.eco.get_account(self.member.id)
+        banks = [b for b in business.banks(self.cog.eco)
+                 if b["key"] != str(acc["bank_id"])]
+        if not banks:
+            return await inter.response.send_message(
+                embed=to_embed(err("❌ Нет другого банка с лицензией.")), ephemeral=True)
+        if len(banks) == 1:
+            return await self._apply(inter, banks[0]["key"], True)
+        await inter.response.edit_message(
+            embed=self.cog.bank_picker_embed(self.member, True),
+            view=BankPickerView(self.cog, self.member, banks, True))
+
+    async def _apply(self, inter: discord.Interaction, key: str, switch: bool):
+        try:
+            self.cog.eco.bind_account(self.member.id, key, switch=switch)
+            await self.cog.grant_bank_role(inter.user)
+        except (AccountError, WalletError, ValueError) as e:
+            return await inter.response.send_message(
+                embed=to_embed(err(str(e))), ephemeral=True)
+        await inter.response.edit_message(
+            embed=self.cog.balance_embed(self.member),
+            view=BalanceView(self.cog, self.member))
+
+    async def _unbind(self, inter: discord.Interaction):
+        try:
+            await self.cog.close_account_for(inter.user)
+        except (AccountError, WalletError, ValueError) as e:
+            return await inter.response.send_message(
+                embed=to_embed(err(str(e))), ephemeral=True)
+        await inter.response.edit_message(
+            embed=self.cog.balance_embed(self.member),
+            view=BalanceView(self.cog, self.member))
+
+
+class HelpView(discord.ui.View):
+    def __init__(self, page=0):
+        super().__init__(timeout=900)
+        self.page = page % len(HELP_PAGES)
+        prev = discord.ui.Button(label="◀", style=discord.ButtonStyle.secondary,
+                                 custom_id="help:prev")
+        prev.callback = self._move(-1)
+        self.add_item(prev)
+        self.counter = discord.ui.Button(label=f"{self.page + 1}/{len(HELP_PAGES)}",
+                                         style=discord.ButtonStyle.secondary,
+                                         custom_id="help:page", disabled=True)
+        self.add_item(self.counter)
+        nxt = discord.ui.Button(label="▶", style=discord.ButtonStyle.primary,
+                                custom_id="help:next")
+        nxt.callback = self._move(1)
+        self.add_item(nxt)
+
+    def _move(self, delta):
+        async def callback(inter: discord.Interaction):
+            self.page = (self.page + delta) % len(HELP_PAGES)
+            self.counter.label = f"{self.page + 1}/{len(HELP_PAGES)}"
+            await inter.response.edit_message(embed=help_embed(self.page), view=self)
+        return callback
+
+
 class Gov(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.eco = Economy(DATA)
 
-    def balance_embed(self, uid) -> discord.Embed:
+    def balance_embed(self, member) -> discord.Embed:
+        uid = member.id
         acc = self.eco.get_account(uid)
-        if not acc["acct"]:
-            status = "счёта нет · `!счёт открыть`"
-            bank = "—"
+        cash = num(acc["cash"])
+        bank = num(acc["bank"])
+        reserve = num(acc["reserve"])
+        total = cash + bank + reserve
+        if acc["acct"]:
+            bank_name = self.eco._bank_name(acc["bank_id"]).split(" / ")[0]
         else:
-            status = "открыт"
-            bank = self.eco._bank_name(acc["bank_id"])
-        e = discord.Embed(title="🏦 Баланс", color=0x3498DB,
-                          description=(f"Банк: **{bank}** · статус: **{status}**\n"
-                                       f"💵 Наличные: **{fmt(acc['cash'])}**\n"
-                                       f"🏦 На счёте: **{fmt(acc['bank'])}**\n"
-                                       f"🔒 В резерве: **{fmt(acc['reserve'])}**"))
+            bank_name = "не привязан"
+        companies = len(business.owned_by(self.eco, uid))
+        portfolio = self.eco.d.get("portfolios", {}).get(str(uid), {})
+        positions = sum(1 for h in portfolio.values() if num(h.get("qty")) > 0)
+        name = (getattr(member, "display_name", "") or getattr(member, "name", "")
+                or "Профиль").upper()
+        e = discord.Embed(
+            title=name, color=0xF1C40F,
+            description=("💰 **Финансовый профиль**\n\n"
+                         f"{'▬' * 22}\n"
+                         f"💼 **Совокупный капитал:** **{fmt(total)}**\n"
+                         f"{'▬' * 22}"))
+        avatar = getattr(member, "display_avatar", None)
+        if avatar:
+            e.set_thumbnail(url=avatar.url)
+        e.add_field(name="💵 Наличные", value=f"**{fmt(cash)}**", inline=True)
+        e.add_field(name="🔒 Резервный капитал", value=f"**{fmt(reserve)}**", inline=True)
+        e.add_field(name="🏦 Банковский счёт",
+                    value=f"**{fmt(bank)}**\n{bank_name}", inline=True)
+        e.add_field(name="🏢 Компаний", value=f"**{companies}**", inline=True)
+        e.add_field(name="📊 Позиций в портфеле", value=f"**{positions}**", inline=True)
+        e.add_field(name="\u200b", value="\u200b", inline=True)
         e.set_footer(text="Государственная банковская система")
         return e
+
+    def bank_picker_embed(self, member, switch: bool) -> discord.Embed:
+        action = "Смена банка" if switch else "Привязка банка"
+        name = getattr(member, "display_name", "") or "Профиль"
+        return discord.Embed(
+            title=f"🏦 {action}", color=0xF1C40F,
+            description=(f"**{name}**\n\n"
+                         "Выбери банк с действующей лицензией из списка ниже.\n"
+                         "Баланс счёта сохранится."))
+
+    async def grant_bank_role(self, member) -> None:
+        if not isinstance(member, discord.Member) or has_role(member, BANK_BIND_ROLE):
+            return
+        try:
+            await member.add_roles(discord.Object(id=BANK_BIND_ROLE),
+                                   reason="экономика: банковский счёт привязан")
+        except (discord.HTTPException, discord.Forbidden):
+            pass
+
+    async def close_account_for(self, member) -> str:
+        bank = self.eco.close_account(member.id)
+        if isinstance(member, discord.Member) and has_role(member, BANK_BIND_ROLE):
+            try:
+                await member.remove_roles(discord.Object(id=BANK_BIND_ROLE),
+                                          reason="экономика: банковский счёт закрыт")
+            except (discord.HTTPException, discord.Forbidden):
+                pass
+        return bank
+
+    @commands.command(name="хелп", aliases=["помощь", "команды", "хэлп", "гайд"])
+    async def help_cmd(self, ctx, section: str = ""):
+        key = section.casefold().replace("ё", "е")
+        page = HELP_ALIASES.get(key, 0)
+        if key.isdigit():
+            page = max(0, min(int(key) - 1, len(HELP_PAGES) - 1))
+        await ctx.send(embed=help_embed(page), view=HelpView(page))
 
     @commands.command(name="цб")
     async def cb(self, ctx, *, args: str = ""):
@@ -246,7 +542,8 @@ class Gov(commands.Cog):
 
     @commands.command(name="баланс")
     async def balance(self, ctx):
-        await ctx.send(embed=self.balance_embed(ctx.author.id))
+        await ctx.send(embed=self.balance_embed(ctx.author),
+                       view=BalanceView(self, ctx.author))
 
     @commands.command(name="украсть", aliases=["ограбить", "воровство"])
     async def steal(self, ctx, *, args: str = ""):
@@ -305,7 +602,7 @@ class Gov(commands.Cog):
                          "`!счёт пополнить <сумма|все>` — внести наличные\n"
                          "`!счёт снять <сумма|все>` — снять со счёта\n"
                          "`!счёт закрыть` — закрыть счёт\n\n"
-                         "Посмотреть баланс: `!баланс`"))
+                         "Профиль и кнопки банка: `!баланс`"))
         e.set_footer(text="Государственная банковская система")
         await ctx.send(embed=e)
 
@@ -320,24 +617,15 @@ class Gov(commands.Cog):
             except business.BusinessError as e:
                 return await ctx.send(embed=to_embed(err(str(e))))
         else:
-            for c in self.eco.d.get("companies", []):
-                cc = business.canon(c)
-                if cc["kind"] == "банк" and cc["status"] == "A" and business.licensed(cc):
-                    bank = cc
-                    break
+            available = business.banks(self.eco)
+            bank = available[0] if available else None
         if not bank or bank["kind"] != "банк" or bank["status"] != "A" or not business.licensed(bank):
             return await ctx.send(embed=to_embed(err("❌ Нет доступного банка с лицензией.")))
-        acc = self.eco.get_account(ctx.author.id)
-        if acc["acct"]:
-            return await ctx.send(embed=to_embed(err("У тебя уже открыт счёт.")))
-        acc["acct"] = True
-        acc["bank_id"] = bank["key"]
-        acc["bank"] = max(0.0, num(acc["bank"]))
-        self.eco.save()
         try:
-            await ctx.author.add_roles(discord.Object(id=BANK_BIND_ROLE), reason="экономика: открыт счёт")
-        except (discord.HTTPException, discord.Forbidden):
-            pass
+            self.eco.bind_account(ctx.author.id, bank["key"])
+        except AccountError as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        await self.grant_bank_role(ctx.author)
         await ctx.send(embed=discord.Embed(
             title="🏦 Счёт открыт", color=0x2ECC71,
             description=f"Банк: **{bank['name'].split(' / ')[0]}**\nСчёт привязан к профилю."))
@@ -347,14 +635,9 @@ class Gov(commands.Cog):
         if has_role(ctx.author, BANKRUPT_ROLE):
             return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
         try:
-            bank = self.eco.close_account(ctx.author.id)
+            bank = await self.close_account_for(ctx.author)
         except (AccountError, WalletError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
-        if has_role(ctx.author, BANK_BIND_ROLE):
-            try:
-                await ctx.author.remove_roles(discord.Object(id=BANK_BIND_ROLE), reason="экономика: счёт закрыт")
-            except (discord.HTTPException, discord.Forbidden):
-                pass
         await ctx.send(embed=discord.Embed(
             title="❌ Банковский счёт закрыт", color=0xE74C3C,
             description=(f"Банк: **{bank}**\nСчёт закрыт, остались только наличные.\n"

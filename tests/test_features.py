@@ -108,6 +108,30 @@ class WalletTest(Base):
         with self.assertRaises(AccountError):
             self.eco.close_account(OTHER)
 
+    def test_bind_account(self):
+        acc = self.eco.get_account(OTHER)
+        acc["bank"] = 125
+        self.eco.bind_account(OTHER, BANK_KEY)
+        acc = self.eco.get_account(OTHER)
+        self.assertTrue(acc["acct"])
+        self.assertEqual(acc["bank_id"], BANK_KEY)
+        self.assertEqual(acc["bank"], 125)
+        with self.assertRaises(AccountError):
+            self.eco.bind_account(OTHER, BANK_KEY)
+
+    def test_switch_account_keeps_balance(self):
+        self.eco.get_account(UID)["bank"] = 900
+        self.eco.bind_account(UID, "9999999999999", switch=True)
+        acc = self.eco.get_account(UID)
+        self.assertEqual(acc["bank_id"], "9999999999999")
+        self.assertEqual(acc["bank"], 900)
+        with self.assertRaises(AccountError):
+            self.eco.bind_account(UID, "9999999999999", switch=True)
+
+    def test_switch_requires_account(self):
+        with self.assertRaises(AccountError):
+            self.eco.bind_account(OTHER, BANK_KEY, switch=True)
+
     def test_people_uses_account_balances(self):
         acc = self.eco.get_account(UID)
         acc["cash"], acc["bank"], acc["reserve"] = 100.0, 200.0, 300.0
@@ -263,6 +287,12 @@ class BusinessTest(Base):
     def test_legacy_fields(self):
         c = business.canon({"key": "abc", "type": "банк", "shares": 100, "price": 5})
         self.assertEqual((c["key"], c["kind"], c["total"], c["held"]), ("ABC", "банк", 100, 0))
+
+    def test_banks_listing(self):
+        self.add()
+        self.assertEqual([b["key"] for b in business.banks(self.eco)], [BANK_KEY])
+        business.set_status(self.eco, BANK_KEY, True)
+        self.assertEqual(business.banks(self.eco), [])
 
 
 class MarketTest(Base):

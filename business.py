@@ -92,6 +92,16 @@ def licensed(c: dict) -> bool:
     return len(c.get("license", "")) == 8 and num(c.get("need")) == 0
 
 
+def banks(eco: Economy) -> list[dict]:
+    """Действующие банки с лицензией, доступные для привязки счёта."""
+    rows = []
+    for raw in eco.d.get("companies", []):
+        c = canon(raw)
+        if c["kind"] == "банк" and c["status"] == "A" and licensed(c):
+            rows.append(c)
+    return sorted(rows, key=lambda c: c["name"].lower())
+
+
 def status_of(c: dict) -> tuple[str, str]:
     if c["status"] != "A":
         return "🔨 НА ТОРГАХ", "e67e22"
