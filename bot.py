@@ -182,7 +182,7 @@ class Gov(commands.Cog):
         self.bot = bot
         self.eco = Economy(DATA)
 
-    def account_embed(self, uid) -> discord.Embed:
+    def balance_embed(self, uid) -> discord.Embed:
         acc = self.eco.get_account(uid)
         if not acc["acct"]:
             status = "счёта нет · `!счёт открыть`"
@@ -190,7 +190,7 @@ class Gov(commands.Cog):
         else:
             status = "открыт"
             bank = self.eco._bank_name(acc["bank_id"])
-        e = discord.Embed(title="🏦 Счёт", color=0x3498DB,
+        e = discord.Embed(title="🏦 Баланс", color=0x3498DB,
                           description=(f"Банк: **{bank}** · статус: **{status}**\n"
                                        f"💵 Наличные: **{fmt(acc['cash'])}**\n"
                                        f"🏦 На счёте: **{fmt(acc['bank'])}**\n"
@@ -244,9 +244,27 @@ class Gov(commands.Cog):
         except (WalletError, ValueError) as e:
             await ctx.send(embed=to_embed(err(str(e))))
 
+    @commands.command(name="баланс")
+    async def balance(self, ctx):
+        await ctx.send(embed=self.balance_embed(ctx.author.id))
+
     @commands.group(name="счёт", invoke_without_command=True)
     async def account(self, ctx):
-        await ctx.send(embed=self.account_embed(ctx.author.id))
+        acc = self.eco.get_account(ctx.author.id)
+        if acc["acct"]:
+            status = f"открыт в **{self.eco._bank_name(acc['bank_id'])}**"
+        else:
+            status = "не открыт"
+        e = discord.Embed(
+            title="🏦 Банковский счёт", color=0x3498DB,
+            description=(f"Статус: **{status}**\n\n"
+                         "`!счёт открыть [ID банка]` — открыть счёт\n"
+                         "`!счёт пополнить <сумма|все>` — внести наличные\n"
+                         "`!счёт снять <сумма|все>` — снять со счёта\n"
+                         "`!счёт закрыть` — закрыть счёт\n\n"
+                         "Посмотреть баланс: `!баланс`"))
+        e.set_footer(text="Государственная банковская система")
+        await ctx.send(embed=e)
 
     @account.command(name="открыть")
     async def account_open(self, ctx, key: str = ""):
