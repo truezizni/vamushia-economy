@@ -35,6 +35,7 @@ PPL = {
 THEFT_MIN = 100
 THEFT_COOLDOWN = 600
 THEFT_FINE_RATE = 0.25
+RESIDENCE_PRICE = 50_000
 RP_KEYS = {
     "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
     "sync": "sync", "gdp": "rp_gdp", "m2": "rp_m2", "priv": "rp_priv",
@@ -120,6 +121,10 @@ class TheftCooldown(WalletError):
         super().__init__(f"После прошлой кражи нужно подождать ещё {fmt_wait(self.seconds)}.")
 
 
+class ResidenceError(WalletError):
+    """Ошибка ВНЖ."""
+
+
 def parse_amount(text):
     """'все' -> None, иначе сумма целым числом. Бросает ValueError."""
     t = str(text).strip().lower().replace(" ", "").replace(",", ".")
@@ -141,13 +146,14 @@ class Economy:
                   "companies": [], "rich": [], "accounts": {}, "arrest_log": [],
                   "portfolios": {}, "licenses": {}, "market": {},
                   "theft": {"cooldowns": {}, "log": []},
+                  "residence": {"price": RESIDENCE_PRICE, "permits": {}},
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
             for k in ("cfg", "co", "ppl"):
                 self.d[k].update(raw.get(k, {}))
             for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
-                      "portfolios", "licenses", "market", "theft"):
+                      "portfolios", "licenses", "market", "theft", "residence"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -426,6 +432,96 @@ class Economy:
                 "fine": fine, "thief_cash": num(thief["cash"]),
                 "thief_bank": num(thief["bank"]), "victim_cash": num(victim["cash"]),
                 "cooldown": THEFT_COOLDOWN}
+
+    # ---------- ВНЖ ----------
+    def _credit_gov(self, amount):
+        amount = num(amount)
+        self.d["cfg"]["gov"] = num(self.d["cfg"].get("gov")) + amount
+        self.d["cfg"]["led_c"] = num(self.d["cfg"].get("led_c")) + 1
+        self.d["cfg"]["led_v"] = num(self.d["cfg"].get("led_v")) + amount
+
+    def _residence_state(self):
+        st = self.d.setdefault("residence", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["residence"] = st
+        if not isinstance(st.get("permits"), dict):
+            st["permits"] = {}
+        st.setdefault("price", RESIDENCE_PRICE)
+        return st
+
+    def residence_price(self):
+        return round(num(self._residence_state().get("price"), RESIDENCE_PRICE))
+
+    def set_residence_price(self, amount):
+        price = round(num(amount))
+        if price <= 0:
+            raise ValueError("Цена должна быть больше нуля.")
+        self._residence_state()["price"] = price
+        self.save()
+        return price
+
+    def residence_of(self, uid):
+        return self._residence_state()["permits"].get(str(uid))
+
+    def _residence_number(self, permits):
+        used = {str(p.get("number")) for p in permits.values()}
+        for _ in range(30):
+            number = f"ВНЖ-{random.randint(100000, 999999)}"
+            if number not in used:
+                return number
+        return f"ВНЖ-{random.randint(1000000, 9999999)}"
+
+    def buy_residence(self, uid):
+        uid = str(uid)
+        st = self._residence_state()
+        permits = st["permits"]
+        if uid in permits:
+            raise ResidenceError("У тебя уже есть ВНЖ.")
+        price = self.residence_price()
+        acc = self.get_account(uid)
+        available = num(acc["cash"]) + num(acc["bank"])
+        if available < price:
+            raise InsufficientFunds(available)
+        take_cash = min(num(acc["cash"]), price)
+        acc["cash"] = num(acc["cash"]) - take_cash
+        acc["bank"] = num(acc["bank"]) - (price - take_cash)
+        permit = {
+            "number": self._residence_number(permits),
+            "since": datetime.now(timezone.utc).date().isoformat(),
+            "paid": price,
+            "by": "purchase",
+        }
+        permits[uid] = permit
+        self._credit_gov(price)
+        self.save()
+        self.refresh_people()
+        return {"permit": permit, "amount": price, "cash": take_cash,
+                "bank": price - take_cash, "cash_left": acc["cash"],
+                "bank_left": acc["bank"], "available": available}
+
+    def grant_residence(self, uid, admin=None):
+        uid = str(uid)
+        permits = self._residence_state()["permits"]
+        if uid in permits:
+            raise ResidenceError("У этого человека уже есть ВНЖ.")
+        permit = {
+            "number": self._residence_number(permits),
+            "since": datetime.now(timezone.utc).date().isoformat(),
+            "paid": 0,
+            "by": f"admin:{admin or ''}",
+        }
+        permits[uid] = permit
+        self.save()
+        return permit
+
+    def revoke_residence(self, uid):
+        permits = self._residence_state()["permits"]
+        permit = permits.pop(str(uid), None)
+        if not permit:
+            raise ResidenceError("У этого человека нет ВНЖ.")
+        self.save()
+        return permit
 
     # ---------- расчёт ----------
     def metrics(self):

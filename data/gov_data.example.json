@@ -93,5 +93,16 @@
     "cooldowns": {},
     "log": []
   },
+  "residence": {
+    "price": 50000,
+    "permits": {
+      "111111111111111111": {
+        "number": "ВНЖ-123456",
+        "since": "2026-01-01",
+        "paid": 50000,
+        "by": "purchase"
+      }
+    }
+  },
   "legacy": {}
 }

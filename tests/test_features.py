@@ -8,8 +8,8 @@ from pathlib import Path
 
 import business
 import market
-from economy import (AccountError, Economy, InsufficientFunds, TheftCooldown,
-                     TheftError)
+from economy import (AccountError, Economy, InsufficientFunds, ResidenceError,
+                     TheftCooldown, TheftError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -210,6 +210,70 @@ class TheftTest(Base):
         reloaded = Economy(self.path)
         self.assertEqual(len(reloaded.d["theft"]["log"]), 1)
         self.assertGreater(reloaded.theft_wait(UID), 0)
+
+
+class ResidenceTest(Base):
+    def test_buy_takes_cash_then_bank(self):
+        gov = self.eco.d["cfg"]["gov"]
+        rec = self.eco.buy_residence(UID)
+        acc = self.eco.get_account(UID)
+        self.assertEqual(rec["amount"], 50000)
+        self.assertEqual(rec["cash"], 5000)
+        self.assertEqual(rec["bank"], 45000)
+        self.assertEqual(acc["cash"], 0)
+        self.assertEqual(acc["bank"], 955000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov + 50000)
+        permit = self.eco.residence_of(UID)
+        self.assertEqual(permit["paid"], 50000)
+        self.assertEqual(permit["by"], "purchase")
+        self.assertTrue(permit["number"].startswith("ВНЖ-"))
+
+    def test_buy_insufficient_funds(self):
+        self.eco.get_account(UID)["bank"] = 100
+        with self.assertRaises(InsufficientFunds):
+            self.eco.buy_residence(UID)
+        self.assertIsNone(self.eco.residence_of(UID))
+        self.assertEqual(self.eco.get_account(UID)["cash"], 5000)
+
+    def test_buy_twice_rejected(self):
+        self.eco.buy_residence(UID)
+        with self.assertRaises(ResidenceError):
+            self.eco.buy_residence(UID)
+
+    def test_grant_and_revoke(self):
+        permit = self.eco.grant_residence(OTHER, admin=UID)
+        self.assertEqual(permit["paid"], 0)
+        self.assertIn(f"admin:{UID}", permit["by"])
+        self.assertIsNotNone(self.eco.residence_of(OTHER))
+        with self.assertRaises(ResidenceError):
+            self.eco.grant_residence(OTHER)
+        removed = self.eco.revoke_residence(OTHER)
+        self.assertEqual(removed["number"], permit["number"])
+        self.assertIsNone(self.eco.residence_of(OTHER))
+        with self.assertRaises(ResidenceError):
+            self.eco.revoke_residence(OTHER)
+
+    def test_set_price(self):
+        self.assertEqual(self.eco.set_residence_price(1234), 1234)
+        self.assertEqual(self.eco.residence_price(), 1234)
+        with self.assertRaises(ValueError):
+            self.eco.set_residence_price(0)
+        with self.assertRaises(ValueError):
+            self.eco.set_residence_price(-5)
+
+    def test_price_used_by_purchase(self):
+        self.eco.set_residence_price(1000)
+        rec = self.eco.buy_residence(UID)
+        self.assertEqual(rec["amount"], 1000)
+        self.assertEqual(rec["cash"], 1000)
+        self.assertEqual(rec["bank"], 0)
+
+    def test_residence_persists(self):
+        self.eco.buy_residence(UID)
+        self.eco.set_residence_price(7000)
+        reloaded = Economy(self.path)
+        self.assertEqual(reloaded.residence_price(), 7000)
+        self.assertIsNotNone(reloaded.residence_of(UID))
 
 
 class BusinessTest(Base):

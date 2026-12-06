@@ -13,8 +13,8 @@ from discord.ext import commands
 
 import business
 import market
-from economy import (AccountError, Economy, InsufficientFunds, WalletError,
-                     fmt, fmt_wait, num, parse_amount)
+from economy import (AccountError, Economy, InsufficientFunds, ResidenceError,
+                     WalletError, fmt, fmt_wait, num, parse_amount)
 
 DATA = Path(os.getenv("GOV_DATA") or (Path(__file__).resolve().parent / "data" / "gov_data.json"))
 ADMIN_ROLE = int(os.getenv("ADMIN_ROLE_ID", "1571220473088581765"))
@@ -22,6 +22,8 @@ OWNER_ROLE = int(os.getenv("OWNER_ROLE_ID", "1571167095713042492"))
 BANK_OWNER_ROLE = int(os.getenv("BANK_OWNER_ROLE_ID", "1571178543034142720"))
 BANK_BIND_ROLE = int(os.getenv("BANK_BIND_ROLE_ID", "1571182027246669914"))
 BANKRUPT_ROLE = int(os.getenv("BANKRUPT_ROLE_ID", "1571181686530773163"))
+RESIDENCE_ROLE_ID = int(os.getenv("RESIDENCE_ROLE_ID") or 0)
+RESIDENCE_ROLE_NAME = os.getenv("RESIDENCE_ROLE_NAME", "ВНЖ")
 
 STYLES = {
     "PRIMARY": discord.ButtonStyle.primary,
@@ -47,7 +49,7 @@ HELP_PAGES = [
      "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
      "**📖 Разделы помощи**\n"
      "`!хелп` — этот гайд\n"
-     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа`"),
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж`"),
     ("budget", "🏛 Госбюджет", "3498db",
      "**`!цб`** — дашборд, 8 страниц с кнопками ◀ ▶\n"
      "**`!цб 0…7`** — открыть страницу\n"
@@ -103,6 +105,15 @@ HELP_PAGES = [
      "**`!биржа стоп`** — закрыть сессию\n"
      "**`!биржа цена <ID> <+N|-N|=N|+N%|-N%>`** — изменить цену\n\n"
      "Комиссия 1% уходит в госбюджет. Покупка более 50% акций передаёт контроль над компанией; лицензию нужно привязать заново. Индекс-5 = 1000 × текущая сумма топ-5 / сумма топ-5 на открытии."),
+    ("residence", "🛂 ВНЖ", "e67e22",
+     "**`!внж`** — статус и цена ВНЖ\n"
+     "**`!внж купить`** — купить ВНЖ\n"
+     "Оплата: сначала наличные, затем банковский счёт.\n"
+     "После покупки выдаётся роль **ВНЖ**.\n\n"
+     "**🔒 Администрация**\n"
+     "**`!внж цена <сумма>`** — установить цену\n"
+     "**`!внж выдать @человек`** — выдать бесплатно\n"
+     "**`!внж забрать @человек`** — отозвать ВНЖ"),
 ]
 HELP_ALIASES = {
     "старт": 0, "начало": 0, "0": 0,
@@ -111,6 +122,7 @@ HELP_ALIASES = {
     "украсть": 2, "2": 2,
     "бизнес": 3, "бизнесреестр": 3, "бизреестр": 3, "компании": 3, "3": 3,
     "биржа": 4, "акции": 4, "рынок": 4, "4": 4,
+    "внж": 5, "вид": 5, "жительство": 5, "5": 5,
 }
 
 
@@ -148,6 +160,13 @@ def err(text: str, title: str = "⛔ Ошибка") -> dict:
     return {"title": title, "description": text, "color": "e74c3c", "footer": "", "buttons": []}
 
 
+def ru_date(value) -> str:
+    parts = str(value).split("-")
+    if len(parts) == 3:
+        return f"{parts[2]}.{parts[1]}.{parts[0]}"
+    return str(value)
+
+
 async def get_member(guild, uid):
     """Ищет участника в кэше, при промахе — через REST."""
     if not guild or not uid:
@@ -162,6 +181,28 @@ async def get_member(guild, uid):
     try:
         return await guild.fetch_member(uid)
     except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+        return None
+
+
+async def get_residence_role(guild, create=True):
+    if not guild:
+        return None
+    if RESIDENCE_ROLE_ID:
+        role = guild.get_role(RESIDENCE_ROLE_ID)
+        if role:
+            return role
+        try:
+            return await guild.fetch_role(RESIDENCE_ROLE_ID)
+        except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+            return None
+    role = discord.utils.get(guild.roles, name=RESIDENCE_ROLE_NAME)
+    if role or not create:
+        return role
+    try:
+        return await guild.create_role(name=RESIDENCE_ROLE_NAME,
+                                       color=discord.Color.gold(),
+                                       reason="экономика: роль ВНЖ")
+    except (discord.HTTPException, discord.Forbidden):
         return None
 
 
@@ -492,6 +533,33 @@ class Gov(commands.Cog):
                 pass
         return bank
 
+    async def grant_residence_role(self, member, guild) -> bool:
+        if not isinstance(member, discord.Member):
+            return False
+        role = await get_residence_role(guild)
+        if not role:
+            raise ResidenceError(
+                "Не могу выдать роль ВНЖ. Проверь право «Управлять ролями» "
+                "и позицию роли бота.")
+        if member.get_role(role.id):
+            return False
+        try:
+            await member.add_roles(role, reason="экономика: ВНЖ")
+        except (discord.HTTPException, discord.Forbidden) as e:
+            raise ResidenceError(
+                "Не удалось выдать роль ВНЖ. Проверь права и позицию роли бота.") from e
+        return True
+
+    async def remove_residence_role(self, member, guild) -> None:
+        if not isinstance(member, discord.Member):
+            return
+        role = await get_residence_role(guild, create=False)
+        if role and member.get_role(role.id):
+            try:
+                await member.remove_roles(role, reason="экономика: ВНЖ отозван")
+            except (discord.HTTPException, discord.Forbidden):
+                pass
+
     @commands.command(name="хелп", aliases=["помощь", "команды", "хэлп", "гайд"])
     async def help_cmd(self, ctx, section: str = ""):
         key = section.casefold().replace("ё", "е")
@@ -614,6 +682,129 @@ class Gov(commands.Cog):
                     "\n\nОткрыть счёт: `!счёт открыть <ID>`")
         await ctx.send(embed=discord.Embed(title="🏦 Банки", description=desc,
                                            color=0xF1C40F))
+
+    @commands.command(name="внж")
+    async def residence(self, ctx, *, args: str = ""):
+        parts = args.split(maxsplit=1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1] if len(parts) > 1 else ""
+
+        if sub in ("помощь", "help"):
+            return await ctx.send(embed=discord.Embed(
+                title="🛂 ВНЖ", color=0xF1C40F,
+                description=("`!внж` — статус и цена\n"
+                             "`!внж купить` — купить ВНЖ\n\n"
+                             "Админ:\n"
+                             "`!внж цена <сумма>`\n"
+                             "`!внж выдать @человек`\n"
+                             "`!внж забрать @человек`")))
+
+        if sub in ("цена", "price"):
+            if not is_admin(ctx.author):
+                return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+            if not rest.strip():
+                return await ctx.send(embed=discord.Embed(
+                    title="🛂 Цена ВНЖ", color=0xF1C40F,
+                    description=(f"Сейчас: **{fmt(self.eco.residence_price())}**\n"
+                                 "Изменить: `!внж цена <сумма>`")))
+            try:
+                amount = parse_amount(rest)
+                if amount is None:
+                    raise ValueError("Укажи число.")
+                price = self.eco.set_residence_price(amount)
+            except (WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🛂 Цена ВНЖ изменена", color=0x2ECC71,
+                description=f"Новая цена: **{fmt(price)}**"))
+
+        if sub in ("выдать", "grant", "забрать", "revoke"):
+            if not is_admin(ctx.author):
+                return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+            target = ctx.message.mentions[0] if ctx.message.mentions else None
+            words = [w for w in rest.split() if not w.startswith("<@")]
+            if target is None and words and words[0].isdigit():
+                target = await get_member(ctx.guild, int(words[0]))
+            if target is None:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!внж выдать|забрать @человек`")))
+            if getattr(target, "bot", False):
+                return await ctx.send(embed=to_embed(err("Боту ВНЖ не нужен.")))
+            if sub in ("забрать", "revoke"):
+                try:
+                    permit = self.eco.revoke_residence(target.id)
+                except (ResidenceError, ValueError) as e:
+                    return await ctx.send(embed=to_embed(err(str(e))))
+                await self.remove_residence_role(target, ctx.guild)
+                return await ctx.send(embed=discord.Embed(
+                    title="❌ ВНЖ отозван", color=0xE74C3C,
+                    description=f"<@{target.id}> · номер **{permit['number']}**"))
+            if self.eco.residence_of(target.id):
+                return await ctx.send(embed=to_embed(err("У этого человека уже есть ВНЖ.")))
+            added = False
+            try:
+                added = await self.grant_residence_role(target, ctx.guild)
+                permit = self.eco.grant_residence(target.id, admin=ctx.author.id)
+            except (ResidenceError, WalletError, ValueError) as e:
+                if added:
+                    await self.remove_residence_role(target, ctx.guild)
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="✅ ВНЖ выдан", color=0x2ECC71,
+                description=(f"<@{target.id}> · номер **{permit['number']}**\n"
+                             f"Выдан администратором <@{ctx.author.id}>")))
+
+        if sub in ("купить", "buy"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
+            if self.eco.residence_of(ctx.author.id):
+                return await ctx.send(embed=to_embed(err("У тебя уже есть ВНЖ.")))
+            price = self.eco.residence_price()
+            acc = self.eco.get_account(ctx.author.id)
+            available = num(acc["cash"]) + num(acc["bank"])
+            if available < price:
+                return await ctx.send(embed=to_embed(err(
+                    f"❌ Нужно {fmt(price)}. У тебя {fmt(available)} наличными и на счёте.")))
+            added = False
+            try:
+                if isinstance(ctx.author, discord.Member) and ctx.guild:
+                    added = await self.grant_residence_role(ctx.author, ctx.guild)
+                rec = self.eco.buy_residence(ctx.author.id)
+            except (ResidenceError, WalletError, ValueError) as e:
+                if added:
+                    await self.remove_residence_role(ctx.author, ctx.guild)
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="✅ ВНЖ оформлен", color=0x2ECC71,
+                description=(f"Номер: **{rec['permit']['number']}**\n"
+                             f"Списано: **{fmt(rec['amount'])}**\n"
+                             f"💵 наличные: {fmt(rec['cash'])} · 🏦 счёт: {fmt(rec['bank'])}\n"
+                             f"Остаток: {fmt(rec['cash_left'])} / {fmt(rec['bank_left'])}"))
+            if isinstance(ctx.author, discord.Member):
+                e.description += "\nРоль **ВНЖ** выдана."
+            e.set_footer(text="ВНЖ · вид на жительство")
+            return await ctx.send(embed=e)
+
+        permit = self.eco.residence_of(ctx.author.id)
+        price = self.eco.residence_price()
+        if permit:
+            e = discord.Embed(
+                title="🛂 ВНЖ", color=0x2ECC71,
+                description=(f"Статус: **действует**\n"
+                             f"Номер: **{permit['number']}**\n"
+                             f"Выдан: **{ru_date(permit['since'])}**\n"
+                             f"Оплачено: **{fmt(permit['paid'])}**"))
+            e.set_footer(text="Вид на жительство · бессрочный")
+            return await ctx.send(embed=e)
+        desc = (f"Стоимость: **{fmt(price)}**\n"
+                "Оплата: наличные → банковский счёт\n\n"
+                "Купить: `!внж купить`\n"
+                "Справка: `!внж помощь`")
+        if has_role(ctx.author, BANKRUPT_ROLE):
+            desc = "❌ Покупка недоступна: ты банкрот.\n\n" + desc
+        e = discord.Embed(title="🛂 ВНЖ", color=0xF1C40F, description=desc)
+        e.set_footer(text="Вид на жительство")
+        await ctx.send(embed=e)
 
     @commands.command(name="украсть", aliases=["ограбить", "воровство"])
     async def steal(self, ctx, *, args: str = ""):
