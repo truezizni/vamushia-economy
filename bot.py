@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 from pathlib import Path
 
 import discord
@@ -35,10 +36,11 @@ HELP_PAGES = [
      "**Валюта:** виртуальные рубли (**в.р.**)\n\n"
      "**🚀 Как начать**\n"
      "1. `!баланс` — профиль, капитал и кнопки банка\n"
-     "2. `!счёт открыть` — привязать банковский счёт\n"
-     "3. `!счёт пополнить <сумма|все>` — внести наличные\n"
-     "4. `!биржа 1` — котировки и Индекс-5\n"
-     "5. `!бизреестр` — компании сервера\n\n"
+     "2. `!банк` — список банков; админ: `!банк создать`\n"
+     "3. `!счёт открыть` — привязать банковский счёт\n"
+     "4. `!счёт пополнить <сумма|все>` — внести наличные\n"
+     "5. `!биржа 1` — котировки и Индекс-5\n"
+     "6. `!бизреестр` — компании сервера\n\n"
      "**📌 Важно**\n"
      "• Банкротам запрещены все экономические операции.\n"
      "• Кнопки живут 15 минут: после рестарта открой сообщение заново.\n"
@@ -62,6 +64,8 @@ HELP_PAGES = [
      "**`!баланс`** — финансовый профиль:\n"
      "совокупный капитал, наличные, резерв, счёт, компании и портфель.\n"
      "Кнопки: «Привязать банк», «Сменить банк», «Отвязать банк».\n\n"
+     "**`!банк`** — список банков с лицензией\n"
+     "**`!банк создать <название> [@владелец]`** — создать банк (админ)\n"
      "**`!счёт`** — справка по счёту\n"
      "**`!счёт открыть [ID банка]`** — открыть счёт; без ID — первый банк с лицензией\n"
      "**`!счёт закрыть`** — закрыть счёт (нулевой баланс, без долга)\n"
@@ -351,7 +355,8 @@ class BalanceView(discord.ui.View):
         banks = business.banks(self.cog.eco)
         if not banks:
             return await inter.response.send_message(
-                embed=to_embed(err("❌ Нет доступного банка с лицензией.")), ephemeral=True)
+                embed=to_embed(err("❌ Нет банка с лицензией.\n"
+                                   "Админ: `!банк создать <название>`.")), ephemeral=True)
         if len(banks) == 1:
             return await self._apply(inter, banks[0]["key"], False)
         await inter.response.edit_message(
@@ -364,7 +369,8 @@ class BalanceView(discord.ui.View):
                  if b["key"] != str(acc["bank_id"])]
         if not banks:
             return await inter.response.send_message(
-                embed=to_embed(err("❌ Нет другого банка с лицензией.")), ephemeral=True)
+                embed=to_embed(err("❌ Нет другого банка с лицензией.\n"
+                                   "Админ: `!банк создать <название>`.")), ephemeral=True)
         if len(banks) == 1:
             return await self._apply(inter, banks[0]["key"], True)
         await inter.response.edit_message(
@@ -545,6 +551,70 @@ class Gov(commands.Cog):
         await ctx.send(embed=self.balance_embed(ctx.author),
                        view=BalanceView(self, ctx.author))
 
+    @commands.command(name="банк", aliases=["банки"])
+    async def bank(self, ctx, *, args: str = ""):
+        parts = args.split(maxsplit=1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1] if len(parts) > 1 else ""
+        if sub in ("помощь", "help"):
+            return await ctx.send(embed=discord.Embed(
+                title="🏦 Банки", color=0xF1C40F,
+                description=("`!банк` — список банков с лицензией\n"
+                             "`!банк создать <название> [@владелец]` — создать банк (админ)\n"
+                             "`!счёт открыть [ID]` — открыть счёт\n"
+                             "`!баланс` — профиль и кнопки банка")))
+        if sub in ("создать", "открыть"):
+            if not is_admin(ctx.author):
+                return await ctx.send(embed=to_embed(err("⛔ Только для администрации.")))
+            target = ctx.message.mentions[0] if ctx.message.mentions else ctx.author
+            words = [w for w in rest.split() if not w.startswith("<@")]
+            name = " ".join(words).strip()[:100]
+            if not name:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!банк создать <название> [@владелец]`")))
+            if getattr(target, "bot", False):
+                return await ctx.send(embed=to_embed(err("Бот не может владеть банком.")))
+            key = ""
+            for _ in range(20):
+                key = str(random.randint(10 ** 12, 10 ** 13 - 1))
+                if not business.find(self.eco, key):
+                    break
+            else:
+                return await ctx.send(embed=to_embed(err("Не удалось создать ID банка.")))
+            code = f"BNK{random.randint(10000, 99999)}"
+            company = {
+                "key": key, "kind": "банк", "owner": str(target.id), "name": name,
+                "desc": "Банк, созданный администрацией.", "total": 1000,
+                "held": 600, "price": 100, "open_price": 100, "capital": 100000,
+                "license": code, "need": 0, "status": "A", "low_since": 0,
+                "div": 0, "div_at": 0, "round": 0, "open_session": "",
+            }
+            try:
+                business.add(self.eco, company)
+            except business.BusinessError as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            self.eco.d.setdefault("licenses", {})[str(target.id)] = code
+            self.eco.save()
+            self.eco.refresh_companies()
+            await add_owner_roles(ctx.guild, self.eco, target.id, "банк")
+            resp = business.card(self.eco, key, True)
+            return await ctx.send(embed=to_embed(resp),
+                                  view=ActionView(self.eco, resp) if resp["buttons"] else None)
+        rows = business.banks(self.eco)
+        if not rows:
+            desc = ("Активных банков с лицензией нет.\n\n"
+                    "Админ: `!банк создать <название> [@владелец]`")
+        else:
+            lines = []
+            for b in rows:
+                owner = f"<@{b['owner']}>" if b["owner"] else "—"
+                lines.append(f"🏦 **{b['name'].split(' / ')[0]}**\n"
+                             f"ID `{b['key']}` · владелец {owner}")
+            desc = ("\n\n".join(lines) +
+                    "\n\nОткрыть счёт: `!счёт открыть <ID>`")
+        await ctx.send(embed=discord.Embed(title="🏦 Банки", description=desc,
+                                           color=0xF1C40F))
+
     @commands.command(name="украсть", aliases=["ограбить", "воровство"])
     async def steal(self, ctx, *, args: str = ""):
         if has_role(ctx.author, BANKRUPT_ROLE):
@@ -620,7 +690,9 @@ class Gov(commands.Cog):
             available = business.banks(self.eco)
             bank = available[0] if available else None
         if not bank or bank["kind"] != "банк" or bank["status"] != "A" or not business.licensed(bank):
-            return await ctx.send(embed=to_embed(err("❌ Нет доступного банка с лицензией.")))
+            return await ctx.send(embed=to_embed(err(
+                "❌ Нет банка с лицензией.\n"
+                "Админ: `!банк создать <название> [@владелец]`.")))
         try:
             self.eco.bind_account(ctx.author.id, bank["key"])
         except AccountError as e:
