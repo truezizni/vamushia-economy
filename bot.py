@@ -15,7 +15,7 @@ import market
 from economy import (AccountError, Economy, InsufficientFunds, WalletError,
                      fmt, num, parse_amount)
 
-DATA = Path(os.getenv("GOV_DATA", "data/gov_data.json"))
+DATA = Path(os.getenv("GOV_DATA") or (Path(__file__).resolve().parent / "data" / "gov_data.json"))
 ADMIN_ROLE = int(os.getenv("ADMIN_ROLE_ID", "1571220473088581765"))
 OWNER_ROLE = int(os.getenv("OWNER_ROLE_ID", "1571167095713042492"))
 BANK_OWNER_ROLE = int(os.getenv("BANK_OWNER_ROLE_ID", "1571178543034142720"))
@@ -55,10 +55,27 @@ def err(text: str, title: str = "⛔ Ошибка") -> dict:
     return {"title": title, "description": text, "color": "e74c3c", "footer": "", "buttons": []}
 
 
+async def get_member(guild, uid):
+    """Ищет участника в кэше, при промахе — через REST."""
+    if not guild or not uid:
+        return None
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return None
+    member = guild.get_member(uid)
+    if member:
+        return member
+    try:
+        return await guild.fetch_member(uid)
+    except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+        return None
+
+
 async def add_owner_roles(guild, eco: Economy, uid, kind: str = "") -> None:
     if not guild or not uid:
         return
-    member = guild.get_member(int(uid))
+    member = await get_member(guild, uid)
     if not member:
         return
     try:
@@ -72,7 +89,7 @@ async def add_owner_roles(guild, eco: Economy, uid, kind: str = "") -> None:
 async def sync_owner_roles(guild, eco: Economy, uid) -> None:
     if not guild or not uid:
         return
-    member = guild.get_member(int(uid))
+    member = await get_member(guild, uid)
     if not member:
         return
     owned = business.owned_by(eco, uid)
@@ -436,17 +453,22 @@ class Gov(commands.Cog):
             await ctx.send(embed=to_embed(err(str(e))))
 
 
+def bot_token() -> str | None:
+    return (os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
+            or os.getenv("BOT_TOKEN"))
+
+
 async def main():
-    token = os.getenv("DISCORD_TOKEN")
+    token = bot_token()
     if not token:
-        raise SystemExit("Не задан DISCORD_TOKEN")
+        raise SystemExit("Не задан TOKEN (или DISCORD_TOKEN) в переменных окружения")
     intents = discord.Intents.default()
     intents.message_content = True
     bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 
     @bot.event
     async def on_ready():
-        print(f"Вошёл как {bot.user}")
+        print(f"Вошёл как {bot.user} · серверов: {len(bot.guilds)}", flush=True)
 
     await bot.add_cog(Gov(bot))
     await bot.start(token)

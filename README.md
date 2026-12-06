@@ -72,10 +72,12 @@ Discord-бот с экономикой и госбюджетом: макрост
 ## Структура
 
 ```
+main.py                     точка входа для Railway: python main.py
 bot.py                      Discord-команды и кнопки
 economy.py                  расчёты, дашборд, кошельки, арест
 business.py                 реестр компаний, лицензии, карточки
 market.py                   биржа, сессии, Индекс-5, покупка/продажа
+railway.json                команда запуска и политика рестарта Railway
 data/gov_data.example.json  пример состояния
 data/gov_data.json          рабочее состояние (в git не попадает)
 tests/test_economy.py       тесты дашборда
@@ -88,21 +90,45 @@ tests/test_features.py      тесты кошельков, реестра и б�
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-set DISCORD_TOKEN=токен
-python bot.py
+set TOKEN=токен
+python main.py
 ```
+
+Можно скопировать `.env.example` в `.env`, но бот не читает `.env` автоматически: переменные должны быть заданы в окружении. `.env` уже в `.gitignore`.
 
 Переменные окружения:
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `DISCORD_TOKEN` | — | токен бота, обязателен |
+| `TOKEN` | — | токен бота, обязателен (также поддерживается `DISCORD_TOKEN`) |
 | `GOV_DATA` | `data/gov_data.json` | путь к файлу состояния |
 | `ADMIN_ROLE_ID` | `1571220473088581765` | роль администрации |
 | `OWNER_ROLE_ID` | `1571167095713042492` | роль владельца компании |
 | `BANK_OWNER_ROLE_ID` | `1571178543034142720` | роль владельца банка |
 | `BANK_BIND_ROLE_ID` | `1571182027246669914` | роль привязанного счёта |
 | `BANKRUPT_ROLE_ID` | `1571181686530773163` | роль банкрота |
+
+## Railway
+
+1. Запушь репозиторий на GitHub.
+2. На [railway.app](https://railway.app) создай проект: **New Project → Deploy from GitHub repo** и выбери репозиторий.
+3. В **Variables** добавь `TOKEN` со значением токена бота. Токен не храни в git.
+4. Start Command уже прописан в `railway.json`: `python main.py`. Можно продублировать в **Settings → Deploy → Custom Start Command**.
+5. Нажми **Deploy**.
+6. Для сохранения JSON между перезапусками добавь volume с mount path `/data` и переменную `GOV_DATA=/data/gov_data.json`. Без volume состояние лежит в контейнере и может потеряться при redeploy.
+
+В Discord Developer Portal:
+
+- включи **Bot → Message Content Intent** — без него prefix-команды `!цб`, `!биржа` и остальные не работают;
+- пригласи бота со scope `bot` и правами **View Channels, Send Messages, Embed Links, Read Message History, Manage Roles**:
+
+```text
+https://discord.com/oauth2/authorize?client_id=1579152922350981142&permissions=268520448&scope=bot
+```
+
+- роль бота в настройках сервера должна быть выше ролей, которые он выдаёт (`OWNER_ROLE_ID`, `BANK_OWNER_ROLE_ID`, `BANK_BIND_ROLE_ID`).
+
+Если токен попал в переписку, коммит или публичный репозиторий — перевыпусти его в Developer Portal и обнови переменную на Railway.
 
 Без Discord можно гонять локально:
 
