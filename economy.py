@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Экономика Вамушии: расчёты, дашборд и роутер команд.
+
+Порт кастомной команды JuniperBot !цб. Зависимостей нет, состояние в JSON.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+RP_POP = 135_800_000
+RP_WORK = 68_010_000
+
+CFG = {
+    "gov": 0, "led_c": 0, "led_v": 0, "tax": 15, "cb": 5, "usd": 100,
+    "base_m": 0, "sync": 1, "rp_gdp": 0, "rp_m2": 0, "rp_priv": 0,
+    "rp_gov": 0, "rp_spend": 0, "rp_co": 0,
+    "sec_h": 0, "sec_e": 0, "sec_i": 0, "sec_ind": 0, "sec_c": 0, "sec_soc": 0,
+}
+CO = {
+    "total_all": 0, "total": 0, "active": 0, "frozen": 0, "auction": 0,
+    "banks": 0, "capital": 0, "mcap": 0, "price_sum": 0, "price_cnt": 0,
+    "comp_owners": 0,
+}
+PPL = {
+    "rich_tot": 0, "rich_cnt": 0, "rich_max": 0, "cash": 0, "bank": 0,
+    "reserve": 0, "role_owner": 0, "bind": 0, "bind_req": 0, "cit": 0,
+    "foreign": 0, "borrow": 0, "tracked": 0,
+}
+RP_KEYS = {
+    "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
+    "sync": "sync", "gdp": "rp_gdp", "m2": "rp_m2", "priv": "rp_priv",
+    "rgov": "rp_gov", "spend": "rp_spend", "co": "rp_co",
+    "sec1": "sec_h", "sec2": "sec_e", "sec3": "sec_i", "sec4": "sec_ind",
+    "sec5": "sec_c", "sec6": "sec_soc",
+}
+LEGACY = [
+    ("gov", "gov_budget"), ("tax", "gov_tax_rate"), ("cb", "gov_cb_rate"),
+    ("usd", "gov_usd_base"), ("base_m", "gov_base_m"), ("sync", "gov_sync_mode"),
+    ("rp_gdp", "gov_rp_gdp"), ("rp_m2", "gov_rp_m2"), ("rp_priv", "gov_rp_priv"),
+    ("rp_gov", "gov_rp_gov"), ("rp_spend", "gov_rp_spend"), ("rp_co", "gov_rp_companies"),
+    ("sec_h", "gov_sector_здравоохранение"), ("sec_e", "gov_sector_образование"),
+    ("sec_i", "gov_sector_инфраструктура"), ("sec_ind", "gov_sector_промышленность"),
+    ("sec_c", "gov_sector_культура"), ("sec_soc", "gov_sector_социальная"),
+]
+
+
+def num(v, d=0.0):
+    if v is None or v == "":
+        return d
+    try:
+        return float(str(v).replace(" ", "").replace(",", "."))
+    except ValueError:
+        return d
+
+
+def _f(x, d=0):
+    return f"{num(x):,.{d}f}".replace(",", " ")
+
+
+def fmt(x):
+    return _f(x) + " в.р."
+
+
+def n0(x):
+    return _f(x, 0)
+
+
+def n1(x):
+    return _f(x, 1)
+
+
+def n2(x):
+    return _f(x, 2)
+
+
+def clamp(v, lo=0.0, hi=100.0):
+    return max(lo, min(hi, v))
+
+
+class Economy:
+    def __init__(self, path="gov_data.json"):
+        self.path = Path(path)
+        self.d = {"cfg": dict(CFG), "co": dict(CO), "ppl": dict(PPL),
+                  "companies": [], "rich": [], "pop": 0, "legacy": {}}
+        if self.path.exists():
+            raw = json.loads(self.path.read_text("utf-8"))
+            for k in ("cfg", "co", "ppl"):
+                self.d[k].update(raw.get(k, {}))
+            for k in ("companies", "rich", "pop", "legacy"):
+                if k in raw:
+                    self.d[k] = raw[k]
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self.d, ensure_ascii=False, indent=1), "utf-8")
+
+    # ---------- обновление ----------
+    def refresh_companies(self):
+        active = frozen = auction = banks = owners = 0
+        capital = mcap = ps = 0.0
+        pc = 0
+        rows = sorted(self.d["companies"],
+                      key=lambda c: num(c.get("price")) * num(c.get("shares")), reverse=True)
+        for c in rows:
+            if len(str(c.get("owner", "")).strip()) >= 17:
+                owners += 1
+            if str(c.get("type", "")) == "банк":
+                banks += 1
+            capital += num(c.get("capital"))
+            mcap += num(c.get("price")) * num(c.get("shares"))
+            if str(c.get("status", "A")) == "C":
+                auction += 1
+            elif len(str(c.get("license", ""))) == 8 and num(c.get("need")) == 0:
+                active += 1
+                ps += num(c.get("price"))
+                pc += 1
+            else:
+                frozen += 1
+        self.d["co"] = {"total_all": len(rows), "total": len(rows), "active": active,
+                        "frozen": frozen, "auction": auction, "banks": banks,
+                        "capital": capital, "mcap": mcap, "price_sum": ps,
+                        "price_cnt": pc, "comp_owners": owners}
+        self.save()
+        return self.d["co"]
+
+    def refresh_people(self):
+        rows = sorted(self.d["rich"], key=lambda r: num(r.get("value")), reverse=True)[:25]
+        tot = mx = cash = bank = res = 0.0
+        owner = bind = bind_req = cit = foreign = borrow = tracked = 0
+        for r in rows:
+            v = num(r.get("value"))
+            tot += v
+            mx = max(mx, v)
+            cash += num(r.get("cash"), v) if r.get("cash") not in (None, "") else v
+            bank += num(r.get("bank"))
+            res += num(r.get("reserve"))
+            if r.get("acct"):
+                bind += 1
+            tracked += 1
+            roles = r.get("roles") or []
+            owner += "owner" in roles
+            bind_req += "bind" in roles
+            cit += "cit" in roles
+            foreign += "for" in roles
+            borrow += "borrow" in roles
+        if cash == 0 and bank == 0 and tot > 0:
+            cash = tot
+        self.d["ppl"] = {"rich_tot": tot, "rich_cnt": len(rows), "rich_max": mx,
+                         "cash": cash, "bank": bank, "reserve": res,
+                         "role_owner": owner, "bind": bind, "bind_req": bind_req,
+                         "cit": cit, "foreign": foreign, "borrow": borrow,
+                         "tracked": tracked}
+        self.save()
+        return self.d["ppl"]
+
+    def migrate(self):
+        legacy = self.d.get("legacy", {})
+        n = 0
+        for key, old in LEGACY:
+            if old in legacy and legacy[old] not in (None, ""):
+                self.d["cfg"][key] = num(legacy[old], CFG[key])
+                n += 1
+        lg = str(legacy.get("gov_ledger", "")).split("|")
+        if len(lg) >= 2:
+            self.d["cfg"]["led_c"] = num(lg[0])
+            self.d["cfg"]["led_v"] = num(lg[1])
+            n += 2
+        self.save()
+        return n
+
+    def set_rp(self, key, value):
+        attr = RP_KEYS.get(key)
+        if not attr:
+            raise KeyError(key)
+        self.d["cfg"][attr] = int(num(value)) if attr == "sync" else num(value)
+        self.save()
+        return attr, self.d["cfg"][attr]
+
+    # ---------- расчёт ----------
+    def metrics(self):
+        c = {k: num(self.d["cfg"].get(k), v) for k, v in CFG.items()}
+        co = {k: num(self.d["co"].get(k), v) for k, v in CO.items()}
+        p = {k: num(self.d["ppl"].get(k), v) for k, v in PPL.items()}
+        pop = int(num(self.d.get("pop")))
+        cash, bank, reserve = p["cash"], p["bank"], p["reserve"]
+        priv = cash + bank
+        if priv == 0 and p["rich_tot"] > 0:
+            cash = priv = p["rich_tot"]
+        sec = c["sec_h"] + c["sec_e"] + c["sec_i"] + c["sec_ind"] + c["sec_c"] + c["sec_soc"]
+        M0 = cash + c["gov"]
+        M1 = M0 + bank
+        M2 = M1 + co["capital"] + sec
+        circ = M2 - reserve
+        infl = (M2 - c["base_m"]) / c["base_m"] * 100 if c["base_m"] > 0 else 0.0
+        gdp = sec + co["capital"] * 0.25 + priv * 0.1
+        gdp_real = gdp / (1 + infl / 100) if infl > 0 else gdp
+        defl = gdp / gdp_real * 100 if gdp_real > 0 else 100.0
+        gdp_pc = gdp / pop if pop > 0 else 0.0
+        avg_price = co["price_sum"] / co["price_cnt"] if co["price_cnt"] > 0 else 0.0
+        basket = 10000 + avg_price * 2
+        ppp = basket / 1000
+        gdp_ppp = gdp / ppp if ppp > 0 else 0.0
+        ppp_dev = (ppp - c["usd"]) / c["usd"] * 100 if c["usd"] > 0 else 0.0
+        real_ex = c["usd"] * (1 + infl / 100) if infl > 0 else c["usd"]
+        real_rate = c["cb"] - infl
+        veloc = gdp / M2 if M2 > 0 else 0.0
+        gov_sh = c["gov"] / M2 * 100 if M2 > 0 else 0.0
+        priv_sh = priv / M2 * 100 if M2 > 0 else 0.0
+        circ_sh = circ / M2 * 100 if M2 > 0 else 0.0
+        avg_w = priv / pop if pop > 0 else 0.0
+        mx_sh = p["rich_max"] / priv * 100 if priv > 0 else 0.0
+        bank_pc = p["bind"] / pop * 100 if pop > 0 else 0.0
+        scale = RP_POP / pop if pop > 0 else 0.0
+        if int(c["sync"]) == 1:
+            rp_gdp, rp_m2 = gdp * scale, M2 * scale
+            rp_priv, rp_gov, rp_spend = priv * scale, c["gov"] * scale, sec * scale
+        else:
+            rp_gdp, rp_m2 = c["rp_gdp"], c["rp_m2"]
+            rp_priv, rp_gov, rp_spend = c["rp_priv"], c["rp_gov"], c["rp_spend"]
+        rp_gdp_real = rp_gdp / (1 + infl / 100) if infl > 0 else rp_gdp
+        rp_tax = rp_priv * c["tax"] / 100
+        rp_bal = rp_tax - rp_spend
+        rp_def, rp_sur = max(0.0, -rp_bal), max(0.0, rp_bal)
+        rp_def_gdp = rp_def / rp_gdp * 100 if rp_gdp > 0 else 0.0
+        rp_vel = rp_gdp / rp_m2 if rp_m2 > 0 else 0.0
+        rp_m2_pc = rp_m2 / RP_POP
+        tax_pot = priv * c["tax"] / 100
+        spend = sec
+        balance = tax_pot - spend
+        deficit, surplus = max(0.0, -balance), max(0.0, balance)
+        spend_gdp = spend / gdp * 100 if gdp > 0 else 0.0
+        tax_gdp = tax_pot / gdp * 100 if gdp > 0 else 0.0
+        def_gdp = deficit / gdp * 100 if gdp > 0 else 0.0
+        ai = abs(infl)
+        cp = co["active"] / co["total_all"] * 20 if co["total_all"] > 0 else 0.0
+        dp = deficit / (gdp + 1) * 10 if deficit > 0 else 0.0
+        esi = clamp(40 - ai * 0.5 + veloc * 30 + bank_pc * 0.3 + cp - dp)
+        cri = clamp(esi * 0.7 + gov_sh * 0.3)
+        max_cr = (c["gov"] + tax_pot + gdp * 0.2) * cri / 100
+        rp_child = RP_POP * 0.21
+        rp_mid = RP_POP * 0.18
+        rp_old = RP_POP - RP_WORK - rp_child - rp_mid
+        rp_wf = RP_WORK + rp_mid
+        rp_dep_r = (rp_child + rp_old) / rp_wf * 100 if rp_wf > 0 else 0.0
+        m = dict(c)
+        m.update(co)
+        m.update(p)
+        m.update({
+            "pop": pop, "priv": priv, "sec_tot": sec, "M0": M0, "M1": M1, "M2": M2,
+            "circ": circ, "infl": infl, "gdp": gdp, "gdp_real": gdp_real, "defl": defl,
+            "gdp_pc": gdp_pc, "avg_price": avg_price, "basket": basket, "ppp": ppp,
+            "gdp_ppp": gdp_ppp, "ppp_dev": ppp_dev, "real_ex": real_ex,
+            "real_rate": real_rate, "veloc": veloc, "gov_sh": gov_sh,
+            "priv_sh": priv_sh, "circ_sh": circ_sh, "avg_w": avg_w, "mx_sh": mx_sh,
+            "bank_pc": bank_pc, "scale": scale, "rp_gdp": rp_gdp, "rp_m2": rp_m2,
+            "rp_priv": rp_priv, "rp_gov": rp_gov, "rp_spend": rp_spend,
+            "rp_gdp_real": rp_gdp_real, "rp_tax": rp_tax, "rp_bal": rp_bal,
+            "rp_def": rp_def, "rp_sur": rp_sur, "rp_def_gdp": rp_def_gdp,
+            "rp_vel": rp_vel, "rp_m2_pc": rp_m2_pc, "tax_pot": tax_pot,
+            "spend": spend, "balance": balance, "deficit": deficit,
+            "surplus": surplus, "spend_gdp": spend_gdp, "tax_gdp": tax_gdp,
+            "def_gdp": def_gdp, "esi": esi, "cri": cri, "max_cr": max_cr,
+            "rp_child": rp_child, "rp_old": rp_old, "rp_wf": rp_wf,
+            "rp_dep_r": rp_dep_r,
+            "sync_txt": f"авто ×{n1(scale)}" if int(c["sync"]) == 1 else "снапшот",
+            "infl_em": "🔴" if infl > 15 else ("🟡" if infl > 5 else "🟢"),
+        })
+        return m
+
+    # ---------- ответы ----------
+    def msg(self, title, desc, color="3498db", footer="", buttons=None):
+        return {"title": title, "description": desc, "color": color,
+                "footer": footer, "buttons": buttons or []}
+
+    def render(self, page=0):
+        m = self.metrics()
+        page = page % 8
+        prev, nxt = (page - 1) % 8, (page + 1) % 8
+        btns = [("SECONDARY", f"gov_page_{prev}", "◀"), ("PRIMARY", f"gov_page_{nxt}", "▶")]
+        if page == 0:
+            return self.msg("🏛 Госбюджет",
+                f"M2 **{fmt(m['M2'])}** · ВВП **{fmt(m['gdp'])}**\n"
+                f"РП: M2 {fmt(m['rp_m2'])} · ВВП {fmt(m['rp_gdp'])}\n"
+                f"Инфляция **{n2(m['infl'])}%** {m['infl_em']} · курс {n1(m['usd'])} · налог {n0(m['tax'])}%\n"
+                f"Связь: {m['sync_txt']}\n\n"
+                "1 деньги · 2 ВВП · 3 цены · 4 люди · 5 компании · 6 бюджет · 7 индексы\n"
+                "Обновить: `!цб ко` · `!цб люди`",
+                "3498db", "Госбюджет · 1 стата", btns)
+        if page == 1:
+            return self.msg("💰 Деньги",
+                f"M0 {fmt(m['M0'])} · M1 {fmt(m['M1'])}\n"
+                f"M2 **{fmt(m['M2'])}** · в обороте {fmt(m['circ'])} ({n1(m['circ_sh'])}%)\n"
+                f"Казна {fmt(m['gov'])} ({n1(m['gov_sh'])}%) · нал {fmt(m['cash'])} · банк {fmt(m['bank'])}\n"
+                f"Приват {fmt(m['priv'])} ({n1(m['priv_sh'])}%) · арест {fmt(m['reserve'])}\n"
+                f"Капитал {fmt(m['capital'])} · отрасли {fmt(m['sec_tot'])}\n"
+                f"РП: M2 {fmt(m['rp_m2'])} · на душу {fmt(m['rp_m2_pc'])}\n"
+                f"Леджер: {n0(m['led_c'])} / {fmt(m['led_v'])}",
+                "2ecc71", "Госбюджет · 1/7", btns)
+        if page == 2:
+            return self.msg("🏭 ВВП",
+                f"Ном. **{fmt(m['gdp'])}** · реал. {fmt(m['gdp_real'])}\n"
+                f"Дефлятор {n2(m['defl'])} · на душу {fmt(m['gdp_pc'])}\n"
+                f"РП: {fmt(m['rp_gdp'])} · реал. {fmt(m['rp_gdp_real'])}\n"
+                f"На душу РП {fmt(m['rp_gdp'] / RP_POP)} · ППС {n0(m['gdp_ppp'])} USD\n"
+                f"Скорость DS {n2(m['veloc'])} · РП {n2(m['rp_vel'])}",
+                "f1c40f", "Госбюджет · 2/7", btns)
+        if page == 3:
+            return self.msg("📊 Цены и курс",
+                f"Инфляция **{n2(m['infl'])}%** {m['infl_em']}\n"
+                f"Корзина {fmt(m['basket'])} · ср. акция {fmt(m['avg_price'])}\n"
+                f"Курс **{n1(m['usd'])}** · реал. {n1(m['real_ex'])}\n"
+                f"ППС {n2(m['ppp'])} (откл. {n2(m['ppp_dev'])}%)\n"
+                f"Ставка {n0(m['cb'])}% · реал. {n2(m['real_rate'])}%",
+                "e67e22", "Госбюджет · 3/7", btns)
+        if page == 4:
+            return self.msg("👥 Люди",
+                f"РП: 135 800 000 · труд {n0(m['rp_wf'])}\n"
+                f"Дети {n0(m['rp_child'])} · 65+ {n0(m['rp_old'])} · ижд. {n1(m['rp_dep_r'])}%\n"
+                f"DS {m['pop']}\n"
+                f"CIT {n0(m['cit'])} · FOR {n0(m['foreign'])} · заём {n0(m['borrow'])}\n"
+                f"Счёт {n0(m['bind'])} · привязка {n0(m['bind_req'])} · владелец {n0(m['role_owner'])}\n"
+                f"Ср. богатство {fmt(m['avg_w'])} · макс {fmt(m['rich_max'])}\n"
+                f"Данные: `!цб люди` (топ-{n0(m['rich_cnt'])})",
+                "3498db", "Госбюджет · 4/7", btns)
+        if page == 5:
+            return self.msg("🏦 Компании",
+                f"Всего {n0(m['total_all'])} · с данными {n0(m['total'])}\n"
+                f"Актив {n0(m['active'])} · заморожено {n0(m['frozen'])} · торги {n0(m['auction'])}\n"
+                f"Банков {n0(m['banks'])} · владельцев {n0(m['comp_owners'])}\n"
+                f"Капитал {fmt(m['capital'])} · кап. рынка {fmt(m['mcap'])}\n"
+                f"Ср. акция {fmt(m['avg_price'])} · РП компаний {fmt(m['rp_co'])}\n"
+                "Данные: `!цб ко`",
+                "9b59b6", "Госбюджет · 5/7", btns)
+        if page == 6:
+            return self.msg("🏛 Бюджет",
+                f"DS: налог {fmt(m['tax_pot'])} ({n1(m['tax_gdp'])}% ВВП)\n"
+                f"Расходы {fmt(m['spend'])} ({n1(m['spend_gdp'])}%)\n"
+                f"Баланс {fmt(m['balance'])} · дефицит {fmt(m['deficit'])} ({n1(m['def_gdp'])}%)\n"
+                f"РП: налог {fmt(m['rp_tax'])} · расходы {fmt(m['rp_spend'])}\n"
+                f"Баланс {fmt(m['rp_bal'])} · деф. {fmt(m['rp_def'])} ({n1(m['rp_def_gdp'])}%)\n"
+                f"Казна DS {fmt(m['gov'])} · РП {fmt(m['rp_gov'])}",
+                "c0392b", "Госбюджет · 6/7", btns)
+        return self.msg("📈 Индексы",
+            f"Экономика **{n1(m['esi'])}/100** · кредит **{n1(m['cri'])}/100**\n"
+            f"Макс. кредит {fmt(m['max_cr'])}\n"
+            f"Концентрация {n1(m['mx_sh'])}% · скорость {n2(m['veloc'])}\n"
+            f"Дефлятор {n1(m['defl'])} · реал. ставка {n2(m['real_rate'])}%\n"
+            f"Откл. ППС {n2(m['ppp_dev'])}% · связь {m['sync_txt']}",
+            "1abc9c", "Госбюджет · 7/7", btns)
+
+    # ---------- роутер ----------
+    def handle(self, text="", component_id=None):
+        args = text.split()
+        if args and args[0].startswith("!"):
+            args = args[1:]
+        a1 = args[0].lower() if args else ""
+        a2 = args[1].lower() if len(args) > 1 else ""
+        a3 = args[2] if len(args) > 2 else ""
+        page = 0
+        if component_id and component_id.startswith("gov_page_"):
+            try:
+                page = int(component_id.rsplit("_", 1)[1])
+            except ValueError:
+                page = 0
+
+        if a1 == "ко":
+            co = self.refresh_companies()
+            return self.msg("🏦 Компании обновлены",
+                f"Всего {n0(co['total'])} · актив {n0(co['active'])} · "
+                f"заморожено {n0(co['frozen'])} · торги {n0(co['auction'])}\n"
+                f"Банков {n0(co['banks'])} · владельцев {n0(co['comp_owners'])}\n"
+                f"Капитал {fmt(co['capital'])} · кап. рынка {fmt(co['mcap'])}",
+                "9b59b6")
+        if a1 in ("люди", "л"):
+            p = self.refresh_people()
+            return self.msg("👥 Люди обновлены",
+                f"Топ-{n0(p['rich_cnt'])}: сумма {fmt(p['rich_tot'])} · "
+                f"макс {fmt(p['rich_max'])}\n"
+                f"Нал {fmt(p['cash'])} · банк {fmt(p['bank'])} · арест {fmt(p['reserve'])}\n"
+                f"CIT {n0(p['cit'])} · FOR {n0(p['foreign'])} · счёт {n0(p['bind'])} · "
+                f"привязка {n0(p['bind_req'])}\n"
+                f"Владелец {n0(p['role_owner'])} · заём {n0(p['borrow'])}",
+                "3498db")
+        if a1 == "рп":
+            try:
+                attr, val = self.set_rp(a2, a3)
+            except KeyError:
+                return self.msg("!цб рп", "`!цб рп <ключ> <значение>`\n"
+                    "ключи: `gov tax cb usd base sync gdp m2 priv rgov spend co sec1…sec6`", "e74c3c")
+            return self.msg("Записано", f"`{a2}` ({attr}) → **{n0(val)}**", "2ecc71")
+        if a1 == "миграция":
+            n = self.migrate()
+            return self.msg("Миграция", f"Перенесено полей: {n}.\n"
+                            "Дальше: `!цб ко` и `!цб люди`.", "1abc9c")
+        if a1 in ("население", "pop"):
+            self.d["pop"] = int(num(a2))
+            self.save()
+            return self.msg("Население", f"Установлено: {n0(self.d['pop'])}", "3498db")
+        if not page and len(a1) == 1 and a1 in "01234567":
+            page = int(a1)
+        return self.render(page)
+
+
+def main():
+    eco = Economy()
+    if len(sys.argv) > 1:
+        r = eco.handle("!цб " + " ".join(sys.argv[1:]))
+        print(r["title"])
+        print(r["description"])
+        if r["footer"]:
+            print(r["footer"])
+        return
+    print("Госбюджет. Команды: !цб, !цб 1..7, !цб ко, !цб люди, "
+          "!цб рп key val, !цб миграция, !цб население N, exit")
+    while True:
+        try:
+            line = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if line.lower() in ("exit", "quit", "выход"):
+            break
+        if not line:
+            continue
+        r = eco.handle(line)
+        print(f"\n{r['title']}\n{r['description']}\n{r['footer']}\n")
+
+
+if __name__ == "__main__":
+    main()

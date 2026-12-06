@@ -1,0 +1,28 @@
+{
+ "pop": 120,
+ "companies": [
+  {
+   "key": "1234567890123",
+   "type": "банк",
+   "owner": "111111111111111111",
+   "shares": 1000,
+   "price": 250,
+   "license": "AAAA0001",
+   "capital": 5000000,
+   "status": "A",
+   "need": 0
+  }
+ ],
+ "rich": [
+  {
+   "id": "111111111111111111",
+   "value": 1500000,
+   "cash": 400000,
+   "bank": 900000,
+   "reserve": 200000,
+   "acct": true,
+   "roles": ["owner", "bind", "cit"]
+  }
+ ],
+ "legacy": {}
+}
