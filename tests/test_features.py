@@ -8,7 +8,8 @@ from pathlib import Path
 
 import business
 import market
-from economy import AccountError, Economy, InsufficientFunds
+from economy import (AccountError, Economy, InsufficientFunds, TheftCooldown,
+                     TheftError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -114,6 +115,77 @@ class WalletTest(Base):
         self.assertEqual(p["rich_tot"], 600)
         self.assertEqual((p["cash"], p["bank"], p["reserve"]), (100, 200, 300))
         self.assertEqual(p["rich_max"], 600)
+
+
+class TheftTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.eco.get_account(OTHER)["cash"] = 10000.0
+        self.eco.save()
+
+    def victim_cash(self):
+        return self.eco.get_account(OTHER)["cash"]
+
+    def test_success(self):
+        rec = self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.0)
+        self.assertTrue(rec["success"])
+        self.assertEqual(rec["amount"], 1000)
+        self.assertEqual(rec["chance"], 66.0)
+        self.assertEqual(rec["fine"], 0)
+        self.assertEqual(rec["thief_cash"], 6000)
+        self.assertEqual(rec["victim_cash"], 9000)
+        self.assertEqual(self.victim_cash(), 9000)
+        self.assertEqual(len(self.eco.d["theft"]["log"]), 1)
+
+    def test_success_takes_all(self):
+        rec = self.eco.steal(UID, OTHER, None, rng=lambda: 0.0)
+        self.assertTrue(rec["success"])
+        self.assertEqual(rec["amount"], 10000)
+        self.assertEqual(rec["chance"], 30.0)
+        self.assertEqual(self.victim_cash(), 0)
+        self.assertEqual(self.eco.get_account(UID)["cash"], 15000)
+
+    def test_failure_pays_compensation(self):
+        rec = self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.99)
+        self.assertFalse(rec["success"])
+        self.assertEqual(rec["fine"], 250)
+        self.assertEqual(rec["thief_cash"], 4750)
+        self.assertEqual(rec["thief_bank"], 1000000)
+        self.assertEqual(self.victim_cash(), 10250)
+
+    def test_fine_capped_by_available_money(self):
+        acc = self.eco.get_account(UID)
+        acc["cash"], acc["bank"] = 0.0, 50.0
+        rec = self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.99)
+        self.assertFalse(rec["success"])
+        self.assertEqual(rec["fine"], 50)
+        self.assertEqual(rec["thief_cash"], 0)
+        self.assertEqual(rec["thief_bank"], 0)
+        self.assertEqual(self.victim_cash(), 10050)
+
+    def test_cooldown_after_attempt(self):
+        self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.0)
+        with self.assertRaises(TheftCooldown) as caught:
+            self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.0)
+        self.assertGreater(caught.exception.seconds, 590)
+        self.assertLessEqual(caught.exception.seconds, 600)
+
+    def test_invalid_attempts_do_not_start_cooldown(self):
+        with self.assertRaises(TheftError):
+            self.eco.steal(UID, OTHER, 99)
+        with self.assertRaises(TheftError):
+            self.eco.steal(UID, OTHER, 10001)
+        with self.assertRaises(TheftError):
+            self.eco.steal(UID, UID, 100)
+        with self.assertRaises(TheftError):
+            self.eco.steal(UID, "3" * 18, 100)
+        self.assertEqual(self.eco.theft_wait(UID), 0)
+
+    def test_theft_state_persists(self):
+        self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.0)
+        reloaded = Economy(self.path)
+        self.assertEqual(len(reloaded.d["theft"]["log"]), 1)
+        self.assertGreater(reloaded.theft_wait(UID), 0)
 
 
 class BusinessTest(Base):

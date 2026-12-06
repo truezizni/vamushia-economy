@@ -13,7 +13,7 @@ from discord.ext import commands
 import business
 import market
 from economy import (AccountError, Economy, InsufficientFunds, WalletError,
-                     fmt, num, parse_amount)
+                     fmt, fmt_wait, num, parse_amount)
 
 DATA = Path(os.getenv("GOV_DATA") or (Path(__file__).resolve().parent / "data" / "gov_data.json"))
 ADMIN_ROLE = int(os.getenv("ADMIN_ROLE_ID", "1571220473088581765"))
@@ -247,6 +247,49 @@ class Gov(commands.Cog):
     @commands.command(name="баланс")
     async def balance(self, ctx):
         await ctx.send(embed=self.balance_embed(ctx.author.id))
+
+    @commands.command(name="украсть", aliases=["ограбить", "воровство"])
+    async def steal(self, ctx, *, args: str = ""):
+        if has_role(ctx.author, BANKRUPT_ROLE):
+            return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
+        parts = args.split()
+        target = ctx.message.mentions[0] if ctx.message.mentions else None
+        left = [p for p in parts if not p.startswith("<@")]
+        if target is None and left and left[0].isdigit():
+            target = await get_member(ctx.guild, int(left[0]))
+            left = left[1:]
+        if target is None:
+            return await ctx.send(embed=to_embed(err(
+                "Использование: `!украсть @человек <сумма|все>`\n"
+                "Красть можно только наличные. Шанс успеха — от 30% до 70%.")))
+        if target.id == ctx.author.id:
+            return await ctx.send(embed=to_embed(err("Себя обокрасть нельзя.")))
+        if getattr(target, "bot", False):
+            return await ctx.send(embed=to_embed(err("У бота нет наличных.")))
+        if not left:
+            return await ctx.send(embed=to_embed(err("Укажи сумму числом или `все`.")))
+        try:
+            amount = parse_amount(left[-1])
+            rec = self.eco.steal(ctx.author.id, target.id, amount)
+        except (WalletError, ValueError) as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+
+        if rec["success"]:
+            e = discord.Embed(
+                title="🕵️ Кража удалась", color=0x2ECC71,
+                description=(f"<@{ctx.author.id}> утащил **{fmt(rec['amount'])}** "
+                             f"у <@{target.id}>.\n"
+                             f"Шанс: {rec['chance']}% · наличные жертвы: {fmt(rec['victim_cash'])}\n"
+                             f"Твои наличные: {fmt(rec['thief_cash'])}"))
+        else:
+            e = discord.Embed(
+                title="🚨 Поймали", color=0xE74C3C,
+                description=(f"<@{ctx.author.id}> попытался обокрасть <@{target.id}> "
+                             f"на **{fmt(rec['amount'])}**, но его поймали.\n"
+                             f"Компенсация жертве: **{fmt(rec['fine'])}**\n"
+                             f"Твои наличные: {fmt(rec['thief_cash'])} · счёт: {fmt(rec['thief_bank'])}"))
+        e.set_footer(text=f"Следующая кража через {fmt_wait(rec['cooldown'])}")
+        await ctx.send(embed=e)
 
     @commands.group(name="счёт", invoke_without_command=True)
     async def account(self, ctx):

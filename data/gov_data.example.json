@@ -89,5 +89,9 @@
     }
   ],
   "arrest_log": [],
+  "theft": {
+    "cooldowns": {},
+    "log": []
+  },
   "legacy": {}
 }

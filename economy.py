@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import json
+import random
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,6 +32,9 @@ PPL = {
     "reserve": 0, "role_owner": 0, "bind": 0, "bind_req": 0, "cit": 0,
     "foreign": 0, "borrow": 0, "tracked": 0,
 }
+THEFT_MIN = 100
+THEFT_COOLDOWN = 600
+THEFT_FINE_RATE = 0.25
 RP_KEYS = {
     "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
     "sync": "sync", "gdp": "rp_gdp", "m2": "rp_m2", "priv": "rp_priv",
@@ -77,6 +82,16 @@ def n2(x):
     return _f(x, 2)
 
 
+def fmt_wait(seconds):
+    seconds = max(0, int(seconds))
+    minutes, secs = divmod(seconds, 60)
+    if minutes and secs:
+        return f"{minutes} мин {secs} с"
+    if minutes:
+        return f"{minutes} мин"
+    return f"{secs} с"
+
+
 def clamp(v, lo=0.0, hi=100.0):
     return max(lo, min(hi, v))
 
@@ -93,6 +108,16 @@ class InsufficientFunds(WalletError):
 
 class AccountError(WalletError):
     """Ошибка банковского счёта."""
+
+
+class TheftError(WalletError):
+    """Ошибка кражи."""
+
+
+class TheftCooldown(WalletError):
+    def __init__(self, seconds):
+        self.seconds = max(0, int(seconds))
+        super().__init__(f"После прошлой кражи нужно подождать ещё {fmt_wait(self.seconds)}.")
 
 
 def parse_amount(text):
@@ -115,13 +140,14 @@ class Economy:
         self.d = {"cfg": dict(CFG), "co": dict(CO), "ppl": dict(PPL),
                   "companies": [], "rich": [], "accounts": {}, "arrest_log": [],
                   "portfolios": {}, "licenses": {}, "market": {},
+                  "theft": {"cooldowns": {}, "log": []},
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
             for k in ("cfg", "co", "ppl"):
                 self.d[k].update(raw.get(k, {}))
             for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
-                      "portfolios", "licenses", "market"):
+                      "portfolios", "licenses", "market", "theft"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -319,6 +345,72 @@ class Economy:
         acc["bank"] = 0.0
         self.save()
         return bank
+
+    # ---------- воровство ----------
+    def _theft_state(self):
+        st = self.d.setdefault("theft", {})
+        if not isinstance(st, dict):
+            st = {"cooldowns": {}, "log": []}
+            self.d["theft"] = st
+        if not isinstance(st.get("cooldowns"), dict):
+            st["cooldowns"] = {}
+        if not isinstance(st.get("log"), list):
+            st["log"] = []
+        return st
+
+    def theft_wait(self, uid):
+        st = self._theft_state()
+        last = num(st["cooldowns"].get(str(uid)))
+        if last <= 0:
+            return 0
+        return max(0, int(last + THEFT_COOLDOWN - time.time()))
+
+    def steal(self, uid, target, amount=None, rng=None):
+        uid, target = str(uid), str(target)
+        if uid == target:
+            raise TheftError("Нельзя обокрасть самого себя.")
+        wait = self.theft_wait(uid)
+        if wait > 0:
+            raise TheftCooldown(wait)
+        victim = self.get_account(target)
+        cash = round(num(victim["cash"]))
+        if cash <= 0:
+            raise TheftError("У жертвы нет наличных — красть нечего.")
+        amt = cash if amount is None else round(num(amount))
+        if amt < THEFT_MIN:
+            raise TheftError(f"Минимальная сумма кражи — {fmt(THEFT_MIN)}.")
+        if amt > cash:
+            raise TheftError(f"У жертвы только {fmt(cash)} наличными.")
+        thief = self.get_account(uid)
+        chance = clamp(70 - 40 * amt / cash, 25, 70)
+        success = (rng or random.random)() < chance / 100
+        fine = 0
+        if success:
+            victim["cash"] = num(victim["cash"]) - amt
+            thief["cash"] = num(thief["cash"]) + amt
+        else:
+            available = num(thief["cash"]) + num(thief["bank"])
+            fine = min(round(available),
+                       max(THEFT_MIN, round(amt * THEFT_FINE_RATE)))
+            from_cash = min(num(thief["cash"]), fine)
+            thief["cash"] = num(thief["cash"]) - from_cash
+            thief["bank"] = num(thief["bank"]) - (fine - from_cash)
+            victim["cash"] = num(victim["cash"]) + fine
+
+        st = self._theft_state()
+        st["cooldowns"][uid] = time.time()
+        st["log"].append({
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "thief": uid, "target": target, "amount": amt,
+            "chance": round(chance, 1), "success": success, "fine": fine,
+        })
+        del st["log"][:-500]
+        self.save()
+        self.refresh_people()
+        return {"success": success, "amount": amt, "chance": round(chance, 1),
+                "fine": fine, "thief_cash": num(thief["cash"]),
+                "thief_bank": num(thief["bank"]), "victim_cash": num(victim["cash"]),
+                "cooldown": THEFT_COOLDOWN}
 
     # ---------- расчёт ----------
     def metrics(self):
