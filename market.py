@@ -50,7 +50,25 @@ def _msg(title, desc, color="3498db", footer="Государственная б�
             "footer": footer, "buttons": buttons or []}
 
 
-def open_session(eco: Economy, days: int = 7) -> tuple[int, float]:
+def _fee(gross: float, pct: float) -> int:
+    if pct <= 0:
+        return 0
+    return _ceil(gross * pct / 100)
+
+
+def _fee_pct(eco: Economy, guild_id=None, fee_pct=None) -> float:
+    if fee_pct is not None:
+        return max(0.0, float(fee_pct))
+    if guild_id is None:
+        return 1.0
+    return num(eco.setting(guild_id, "биржа.комиссия"))
+
+
+def open_session(eco: Economy, days: int | None = None,
+                 guild_id=None) -> tuple[int, float]:
+    if days is None:
+        days = (eco.setting(guild_id, "биржа.сессия")
+                if guild_id is not None else 7)
     until = now_ms() + max(1, int(days)) * 86_400_000
     eco.d["market"] = {"open_until": until, "start_sum": 0.0, "start_index": START_INDEX}
     traded = [canon(c) for c in eco.d.get("companies", []) if canon(c)["total"] > 0]
@@ -106,7 +124,7 @@ def help_page() -> dict:
         "│ `!биржа купить|продать <ID> <кол-во>`\n"
         "├────────────\n"
         "│ Только через банковский счёт, сессия открыта.\n"
-        "│ Комиссия 1% уходит в госбюджет.\n"
+        "│ Комиссия уходит в госбюджет (настраивается).\n"
         "├────────────\n"
         "│ 🔒 заморожена — нет лицензии\n"
         "│ 🟢 действует — акции торгуются\n"
@@ -231,7 +249,8 @@ def _credit_gov(eco: Economy, amount: float) -> None:
     eco.d["cfg"]["led_v"] = num(eco.d["cfg"].get("led_v")) + amount
 
 
-def buy(eco: Economy, uid, key: str, qty: int) -> dict:
+def buy(eco: Economy, uid, key: str, qty: int, guild_id=None,
+        fee_pct=None) -> dict:
     c = _check_trade(eco, key)
     acc = _account(eco, uid)
     qty = int(qty)
@@ -245,7 +264,7 @@ def buy(eco: Economy, uid, key: str, qty: int) -> dict:
     p1 = max(pr, _rnd(pr * (1 + 1.2 * ratio)))
     p1 = min(99_999_999, p1)
     gross = _ceil(qty * ((pr + p1) / 2))
-    fee = _ceil(gross / 100)
+    fee = _fee(gross, _fee_pct(eco, guild_id, fee_pct))
     cost = gross + fee
     if acc["bank"] < cost:
         raise _trade_error(f"💸 Нужно {fmt(cost)}, на счёте {fmt(acc['bank'])}.")
@@ -295,7 +314,8 @@ def buy(eco: Economy, uid, key: str, qty: int) -> dict:
     return resp
 
 
-def sell(eco: Economy, uid, key: str, qty: int) -> dict:
+def sell(eco: Economy, uid, key: str, qty: int, guild_id=None,
+         fee_pct=None) -> dict:
     c = _check_trade(eco, key)
     acc = _account(eco, uid)
     qty = int(qty)
@@ -310,7 +330,7 @@ def sell(eco: Economy, uid, key: str, qty: int) -> dict:
     ratio = qty / (free + qty)
     p1 = min(pr, max(1, _rnd(pr * (1 - 0.8 * ratio))))
     gross = _floor(qty * ((pr + p1) / 2))
-    fee = _ceil(gross / 100)
+    fee = _fee(gross, _fee_pct(eco, guild_id, fee_pct))
     net = gross - fee
     cap_part = min(c["capital"], gross)
     short = gross - cap_part

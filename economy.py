@@ -13,6 +13,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import settings
+
 RP_POP = 135_800_000
 RP_WORK = 68_010_000
 
@@ -32,9 +34,6 @@ PPL = {
     "reserve": 0, "role_owner": 0, "bind": 0, "bind_req": 0, "cit": 0,
     "foreign": 0, "borrow": 0, "tracked": 0,
 }
-THEFT_MIN = 100
-THEFT_COOLDOWN = 600
-THEFT_FINE_RATE = 0.25
 RESIDENCE_PRICE = 50_000
 RP_KEYS = {
     "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
@@ -148,6 +147,7 @@ class Economy:
                   "theft": {"cooldowns": {}, "log": []},
                   "residence": {"price": RESIDENCE_PRICE, "permits": {}},
                   "regulation": {"guilds": {}}, "grants": [],
+                  "settings": {"guilds": {}}, "command_cooldowns": {},
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
@@ -155,7 +155,7 @@ class Economy:
                 self.d[k].update(raw.get(k, {}))
             for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
                       "portfolios", "licenses", "market", "theft", "residence",
-                      "regulation", "grants"):
+                      "regulation", "grants", "settings", "command_cooldowns"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -381,31 +381,31 @@ class Economy:
             st["log"] = []
         return st
 
-    def theft_wait(self, uid):
-        st = self._theft_state()
-        last = num(st["cooldowns"].get(str(uid)))
-        if last <= 0:
-            return 0
-        return max(0, int(last + THEFT_COOLDOWN - time.time()))
+    def theft_wait(self, uid, guild_id=0):
+        return self.cooldown_remaining(guild_id, uid, "украсть")
 
-    def steal(self, uid, target, amount=None, rng=None):
+    def steal(self, uid, target, amount=None, rng=None, guild_id=0):
         uid, target = str(uid), str(target)
         if uid == target:
             raise TheftError("Нельзя обокрасть самого себя.")
-        wait = self.theft_wait(uid)
+        wait = self.theft_wait(uid, guild_id)
         if wait > 0:
             raise TheftCooldown(wait)
         victim = self.get_account(target)
         cash = round(num(victim["cash"]))
         if cash <= 0:
             raise TheftError("У жертвы нет наличных — красть нечего.")
+        minimum = int(self.setting(guild_id, "кража.минимум"))
         amt = cash if amount is None else round(num(amount))
-        if amt < THEFT_MIN:
-            raise TheftError(f"Минимальная сумма кражи — {fmt(THEFT_MIN)}.")
+        if amt < minimum:
+            raise TheftError(f"Минимальная сумма кражи — {fmt(minimum)}.")
         if amt > cash:
             raise TheftError(f"У жертвы только {fmt(cash)} наличными.")
         thief = self.get_account(uid)
-        chance = clamp(70 - 40 * amt / cash, 25, 70)
+        chance_max = num(self.setting(guild_id, "кража.шанс_макс"))
+        chance_min = num(self.setting(guild_id, "кража.шанс_мин"))
+        chance = clamp(chance_max - (chance_max - chance_min) * amt / cash,
+                       chance_min, chance_max)
         success = (rng or random.random)() < chance / 100
         fine = 0
         if success:
@@ -413,15 +413,17 @@ class Economy:
             thief["cash"] = num(thief["cash"]) + amt
         else:
             available = num(thief["cash"]) + num(thief["bank"])
-            fine = min(round(available),
-                       max(THEFT_MIN, round(amt * THEFT_FINE_RATE)))
+            fine_rate = num(self.setting(guild_id, "кража.штраф")) / 100
+            fine_min = int(self.setting(guild_id, "кража.штраф_мин"))
+            fine = min(round(available), max(fine_min, round(amt * fine_rate)))
             from_cash = min(num(thief["cash"]), fine)
             thief["cash"] = num(thief["cash"]) - from_cash
             thief["bank"] = num(thief["bank"]) - (fine - from_cash)
             victim["cash"] = num(victim["cash"]) + fine
 
         st = self._theft_state()
-        st["cooldowns"][uid] = time.time()
+        cooldown = self.command_cooldown(guild_id, "украсть")
+        self.mark_cooldown(guild_id, uid, "украсть")
         st["log"].append({
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "thief": uid, "target": target, "amount": amt,
@@ -433,7 +435,7 @@ class Economy:
         return {"success": success, "amount": amt, "chance": round(chance, 1),
                 "fine": fine, "thief_cash": num(thief["cash"]),
                 "thief_bank": num(thief["bank"]), "victim_cash": num(victim["cash"]),
-                "cooldown": THEFT_COOLDOWN}
+                "cooldown": cooldown}
 
     # ---------- ВНЖ ----------
     def _credit_gov(self, amount):
@@ -452,14 +454,22 @@ class Economy:
         st.setdefault("price", RESIDENCE_PRICE)
         return st
 
-    def residence_price(self):
+    def residence_price(self, guild_id=None):
+        if guild_id is not None:
+            raw = self._guild_settings(guild_id).get("values", {}).get("внж.цена")
+            if raw is not None:
+                try:
+                    return round(settings.coerce_value("внж.цена", raw))
+                except ValueError:
+                    pass
         return round(num(self._residence_state().get("price"), RESIDENCE_PRICE))
 
-    def set_residence_price(self, amount):
-        price = round(num(amount))
-        if price <= 0:
-            raise ValueError("Цена должна быть больше нуля.")
-        self._residence_state()["price"] = price
+    def set_residence_price(self, amount, guild_id=None):
+        price = settings.coerce_value("внж.цена", amount)
+        if guild_id is None:
+            self._residence_state()["price"] = price
+        else:
+            self._guild_settings(guild_id, create=True)["values"]["внж.цена"] = price
         self.save()
         return price
 
@@ -474,13 +484,13 @@ class Economy:
                 return number
         return f"ВНЖ-{random.randint(1000000, 9999999)}"
 
-    def buy_residence(self, uid):
+    def buy_residence(self, uid, guild_id=None):
         uid = str(uid)
         st = self._residence_state()
         permits = st["permits"]
         if uid in permits:
             raise ResidenceError("У тебя уже есть ВНЖ.")
-        price = self.residence_price()
+        price = self.residence_price(guild_id)
         acc = self.get_account(uid)
         available = num(acc["cash"]) + num(acc["bank"])
         if available < price:
@@ -571,6 +581,276 @@ class Economy:
         if had:
             self.save()
         return had
+
+    # ---------- настройки сервера ----------
+    def _settings_guilds(self):
+        st = self.d.setdefault("settings", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["settings"] = st
+        if not isinstance(st.get("guilds"), dict):
+            st["guilds"] = {}
+        return st["guilds"]
+
+    def _guild_settings(self, guild_id, create=False):
+        guilds = self._settings_guilds()
+        gid = str(guild_id or 0)
+        if gid not in guilds:
+            if not create:
+                return {"values": {}, "access": {}}
+            guilds[gid] = {}
+        raw = guilds[gid]
+        if not isinstance(raw, dict):
+            raw = {}
+            guilds[gid] = raw
+        for key in ("values", "access"):
+            if not isinstance(raw.get(key), dict):
+                raw[key] = {}
+        return raw
+
+    def _values(self, guild_id, create=False):
+        return self._guild_settings(guild_id, create)["values"]
+
+    def _access(self, guild_id, create=False):
+        return self._guild_settings(guild_id, create)["access"]
+
+    @staticmethod
+    def _role_ids(values):
+        out = []
+        for value in values or ():
+            try:
+                role_id = int(value)
+            except (TypeError, ValueError):
+                continue
+            if role_id > 0 and role_id not in out:
+                out.append(role_id)
+        return out
+
+    def has_setting(self, guild_id, key):
+        key = settings.resolve_value_key(key)
+        return bool(key and key in self._values(guild_id))
+
+    def setting(self, guild_id, key):
+        key = settings.resolve_value_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная настройка: {key}")
+        if key == "внж.цена":
+            return self.residence_price(guild_id)
+        raw = self._values(guild_id).get(key)
+        if raw is None:
+            return settings.VALUE_SPECS[key]["default"]
+        try:
+            return settings.coerce_value(key, raw)
+        except ValueError:
+            return settings.VALUE_SPECS[key]["default"]
+
+    def set_setting(self, guild_id, key, value):
+        key = settings.resolve_value_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная настройка: {key}")
+        if key == "внж.цена":
+            return self.set_residence_price(value, guild_id=guild_id)
+        value = settings.coerce_value(key, value)
+        if key == "кража.шанс_макс" and value < self.setting(guild_id, "кража.шанс_мин"):
+            raise ValueError("Максимальный шанс не может быть меньше минимального.")
+        if key == "кража.шанс_мин" and value > self.setting(guild_id, "кража.шанс_макс"):
+            raise ValueError("Минимальный шанс не может быть больше максимального.")
+        self._values(guild_id, create=True)[key] = value
+        self.save()
+        return value
+
+    def reset_setting(self, guild_id, key):
+        key = settings.resolve_value_key(key)
+        if not key:
+            return False
+        values = self._values(guild_id)
+        if key not in values:
+            return False
+        values.pop(key, None)
+        self.save()
+        return True
+
+    def setting_values(self, guild_id):
+        return {key: self.setting(guild_id, key) for key in settings.VALUE_SPECS}
+
+    def access_rule(self, guild_id, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная команда: {key}")
+        raw = self._access(guild_id).get(key)
+        if not isinstance(raw, dict):
+            raw = {}
+        level = raw.get("level")
+        if level not in settings.LEVELS:
+            level = settings.default_level(key)
+        return {"level": level, "roles": self._role_ids(raw.get("roles")),
+                "custom": bool(raw)}
+
+    def set_access_level(self, guild_id, key, level):
+        key = settings.resolve_command_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная команда: {key}")
+        if key in settings.LOCKED:
+            raise ValueError("Доступ к этой команде закреплён за администрацией.")
+        level = settings.resolve_level(level)
+        if not level:
+            raise ValueError("Уровень доступа: все, регулятор, админ или выкл.")
+        raw = self._access(guild_id, create=True).setdefault(key, {})
+        raw["level"] = level
+        raw["roles"] = self._role_ids(raw.get("roles"))
+        self.save()
+        return self.access_rule(guild_id, key)
+
+    def set_access_roles(self, guild_id, key, role_ids):
+        key = settings.resolve_command_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная команда: {key}")
+        if key in settings.LOCKED:
+            raise ValueError("Доступ к этой команде закреплён за администрацией.")
+        raw = self._access(guild_id, create=True).setdefault(key, {})
+        if raw.get("level") not in settings.LEVELS:
+            raw["level"] = settings.default_level(key)
+        raw["roles"] = self._role_ids(role_ids)
+        self.save()
+        return self.access_rule(guild_id, key)
+
+    def add_access_role(self, guild_id, key, role_id):
+        rule = self.access_rule(guild_id, key)
+        if settings.resolve_command_key(key) in settings.LOCKED:
+            raise ValueError("Доступ к этой команде закреплён за администрацией.")
+        return self.set_access_roles(guild_id, key, rule["roles"] + [role_id])
+
+    def remove_access_role(self, guild_id, key, role_id):
+        rule = self.access_rule(guild_id, key)
+        if settings.resolve_command_key(key) in settings.LOCKED:
+            raise ValueError("Доступ к этой команде закреплён за администрацией.")
+        try:
+            role_id = int(role_id)
+        except (TypeError, ValueError):
+            return rule
+        return self.set_access_roles(
+            guild_id, key, [r for r in rule["roles"] if r != role_id])
+
+    def reset_access(self, guild_id, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            return False
+        access = self._access(guild_id)
+        if key not in access:
+            return False
+        access.pop(key, None)
+        self.save()
+        return True
+
+    def command_cooldown(self, guild_id, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная команда: {key}")
+        raw = self._values(guild_id).get("кулдаун." + key)
+        if raw is not None:
+            try:
+                return max(0, min(settings.MAX_COOLDOWN, int(num(raw))))
+            except (TypeError, ValueError):
+                pass
+        return settings.COOLDOWN_DEFAULTS.get(key, 0)
+
+    def set_command_cooldown(self, guild_id, key, seconds):
+        key = settings.resolve_command_key(key)
+        if not key:
+            raise KeyError(f"Неизвестная команда: {key}")
+        seconds = int(round(num(seconds)))
+        if seconds < 0 or seconds > settings.MAX_COOLDOWN:
+            raise ValueError("Кулдаун должен быть от 0 до 30 дней.")
+        self._values(guild_id, create=True)["кулдаун." + key] = seconds
+        self.save()
+        return seconds
+
+    def reset_command_cooldown(self, guild_id, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            return False
+        values = self._values(guild_id)
+        if "кулдаун." + key not in values:
+            return False
+        values.pop("кулдаун." + key, None)
+        self.save()
+        return True
+
+    def guild_cooldowns(self, guild_id):
+        return {key: self.command_cooldown(guild_id, key)
+                for key in settings.COMMANDS}
+
+    def _cooldown_state(self):
+        st = self.d.setdefault("command_cooldowns", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["command_cooldowns"] = st
+        return st
+
+    def cooldown_remaining(self, guild_id, uid, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            return 0
+        seconds = self.command_cooldown(guild_id, key)
+        if seconds <= 0:
+            return 0
+        guild = self._cooldown_state().get(str(guild_id or 0))
+        if not isinstance(guild, dict):
+            return 0
+        user = guild.get(str(uid))
+        if not isinstance(user, dict):
+            return 0
+        last = num(user.get(key))
+        if last <= 0:
+            return 0
+        return max(0, int(last + seconds - time.time()))
+
+    def mark_cooldown(self, guild_id, uid, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            return 0
+        seconds = self.command_cooldown(guild_id, key)
+        if seconds <= 0:
+            return 0
+        st = self._cooldown_state()
+        gid = str(guild_id or 0)
+        guild = st.setdefault(gid, {})
+        if not isinstance(guild, dict):
+            guild = {}
+            st[gid] = guild
+        user = guild.setdefault(str(uid), {})
+        if not isinstance(user, dict):
+            user = {}
+            guild[str(uid)] = user
+        user[key] = time.time()
+        self.save()
+        return seconds
+
+    def reset_cooldown(self, guild_id, uid, key):
+        key = settings.resolve_command_key(key)
+        if not key:
+            return False
+        guild = self._cooldown_state().get(str(guild_id or 0))
+        if not isinstance(guild, dict):
+            return False
+        user = guild.get(str(uid))
+        if not isinstance(user, dict) or key not in user:
+            return False
+        user.pop(key, None)
+        if not user:
+            guild.pop(str(uid), None)
+        if not guild:
+            self._cooldown_state().pop(str(guild_id or 0), None)
+        self.save()
+        return True
+
+    def reset_guild_settings(self, guild_id):
+        gid = str(guild_id or 0)
+        had_settings = self._settings_guilds().pop(gid, None) is not None
+        had_cooldowns = self._cooldown_state().pop(gid, None) is not None
+        if had_settings or had_cooldowns:
+            self.save()
+        return had_settings
 
     # ---------- выдача денег ----------
     def grant_money(self, uid, amount, admin=None):

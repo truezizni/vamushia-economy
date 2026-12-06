@@ -13,6 +13,7 @@ from discord.ext import commands
 
 import business
 import market
+import settings
 from economy import (AccountError, Economy, InsufficientFunds, ResidenceError,
                      WalletError, fmt, fmt_wait, num, parse_amount)
 
@@ -74,7 +75,7 @@ HELP_PAGES = [
      "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
      "**📖 Разделы помощи**\n"
      "`!хелп` — этот гайд\n"
-     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп рег`"),
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп рег` · `!хелп настройки`"),
     ("budget", "🏛 Госбюджет", "3498db",
      "**`!цб`** — дашборд, 8 страниц с кнопками ◀ ▶\n"
      "**`!цб 0…7`** — открыть страницу\n"
@@ -101,9 +102,8 @@ HELP_PAGES = [
      "**🕵️ Воровство**\n"
      "**`!украсть @человек <сумма|все>`** (алиасы `!ограбить`, `!воровство`)\n"
      "• крадутся только наличные; счёт и резерв защищены\n"
-     "• минимум 100 в.р.\n"
-     "• шанс 70% на маленькую сумму → 30% на все деньги\n"
-     "• кулдаун 10 минут\n"
+     "• минимум, шансы, штраф и кулдаун задаются в `!настройки`\n"
+     "• по умолчанию: минимум 100 в.р., шанс 70% → 30%, кулдаун 10 минут\n"
      "• при провале компенсация жертве: 25% суммы, минимум 100 в.р. (наличные → счёт)"),
     ("business", "🏢 Бизнес", "9b59b6",
      "**`!бизреестр`** — реестр компаний\n"
@@ -129,7 +129,7 @@ HELP_PAGES = [
      "**`!биржа старт [дней]`** — открыть сессию (по умолчанию 7)\n"
      "**`!биржа стоп`** — закрыть сессию\n"
      "**`!биржа цена <ID> <+N|-N|=N|+N%|-N%>`** — изменить цену\n\n"
-     "Комиссия 1% уходит в госбюджет. Покупка более 50% акций передаёт контроль над компанией; лицензию нужно привязать заново. Индекс-5 = 1000 × текущая сумма топ-5 / сумма топ-5 на открытии."),
+     "Комиссия (по умолчанию 1%, настраивается) уходит в госбюджет. Покупка более 50% акций передаёт контроль над компанией; лицензию нужно привязать заново. Индекс-5 = 1000 × текущая сумма топ-5 / сумма топ-5 на открытии."),
     ("residence", "🛂 ВНЖ", "e67e22",
      "**`!внж`** — статус и цена ВНЖ\n"
      "**`!внж купить`** — купить ВНЖ\n"
@@ -153,6 +153,30 @@ HELP_PAGES = [
      "**`!выдать @человек <сумма>`** — выдать другому\n\n"
      "Регуляторам доступны: `!цб`, `!арест`, `!банк создать`, "
      "админ-разделы `!бизреестр` и `!биржа`, `!внж цена/выдать/забрать`."),
+    ("settings", "⚙️ Настройки", "95a5a6",
+     "**Только администрация**\n"
+     "`!настройки` — обзор\n"
+     "`!настройки список` — все значения\n"
+     "`!настройки доступ` — доступ команд\n"
+     "`!настройки кулдауны` — кулдауны\n\n"
+     "**Значения**\n"
+     "`!настройки <ключ> <значение>`\n"
+     "`!настройки внж.цена 50000`\n"
+     "`!настройки кража.шанс_макс 80`\n"
+     "`!настройки биржа.комиссия 2`\n\n"
+     "**Доступ**\n"
+     "`!настройки доступ <команда> все|регулятор|админ|выкл`\n"
+     "`!настройки доступ <команда> роль @роль…`\n"
+     "`!настройки доступ <команда> +@роль` / `-@роль`\n\n"
+     "**Кулдаун**\n"
+     "`!настройки кулдаун <команда> <секунды|10м|1ч>`\n"
+     "`!настройки кулдаун украсть 0` — отключить\n\n"
+     "**Сброс**\n"
+     "`!настройки сброс <ключ>`\n"
+     "`!настройки сброс` — всё для сервера\n\n"
+     "Ключи: `кража.минимум`, `кража.шанс_макс`, `кража.шанс_мин`, "
+     "`кража.штраф`, `кража.штраф_мин`, `внж.цена`, `биржа.комиссия`, "
+     "`биржа.сессия`, `выдать.максимум`."),
 ]
 HELP_ALIASES = {
     "старт": 0, "начало": 0, "0": 0,
@@ -163,6 +187,7 @@ HELP_ALIASES = {
     "биржа": 4, "акции": 4, "рынок": 4, "4": 4,
     "внж": 5, "вид": 5, "жительство": 5, "5": 5,
     "рег": 6, "регулятор": 6, "регуляторы": 6, "права": 6, "доступ": 6, "6": 6,
+    "настройки": 7, "настройка": 7, "конфиг": 7, "сет": 7, "7": 7,
 }
 
 
@@ -220,6 +245,33 @@ def is_regulator(member, eco: Economy | None = None) -> bool:
     if ids is None:
         return False
     return any(role.id in ids for role in member.roles)
+
+
+def can_use(eco: Economy, member, key: str) -> bool:
+    """Проверка доступа к команде с учётом настроек сервера."""
+    if not isinstance(member, discord.Member):
+        return False
+    if is_admin(member):
+        return True
+    command = settings.command_key(key)
+    if not command:
+        return False
+    if command in settings.LOCKED:
+        return False
+    guild = getattr(member, "guild", None)
+    if not guild:
+        return settings.default_level(command) == "все"
+    rule = eco.access_rule(guild.id, command)
+    level = rule["level"]
+    if level == "выкл":
+        return False
+    if any(role.id in rule["roles"] for role in member.roles):
+        return True
+    if level == "все":
+        return True
+    if level == "регулятор":
+        return is_regulator(member, eco)
+    return False
 
 
 def to_embed(resp: dict) -> discord.Embed:
@@ -376,10 +428,11 @@ class ActionView(discord.ui.View):
 
     def _click(self, cid: str):
         async def callback(inter: discord.Interaction):
-            protected = cid.startswith("act:") or cid.startswith("gov_page_")
-            if protected and not is_regulator(inter.user, self.eco):
+            protected = ("бизреестр.управление" if cid.startswith("act:")
+                         else "цб" if cid.startswith("gov_page_") else "")
+            if protected and not can_use(self.eco, inter.user, protected):
                 await inter.response.send_message(
-                    "⛔ Только для администрации и регуляторов.", ephemeral=True)
+                    "⛔ Нет доступа к этому действию.", ephemeral=True)
                 return
             resp, events = route_button(self.eco, cid)
             if events:
@@ -547,6 +600,52 @@ class Gov(commands.Cog):
         self.bot = bot
         self.eco = Economy(DATA)
 
+    @staticmethod
+    def _command_keys(ctx, key):
+        """Родительская команда и её действие: `банк` + `банк.создать`."""
+        keys = [key]
+        content = getattr(getattr(ctx, "message", None), "content", "") or ""
+        prefix = getattr(ctx, "prefix", "") or ""
+        if prefix and content.startswith(prefix):
+            content = content[len(prefix):]
+        parts = content.split()
+        if len(parts) >= 2:
+            action = settings.resolve_command_key(f"{key} {parts[1]}")
+            if action and action != key:
+                keys.append(action)
+        return keys
+
+    async def cog_before_invoke(self, ctx):
+        key = settings.command_key(ctx.command.qualified_name)
+        if not key:
+            return
+        if not can_use(self.eco, ctx.author, key):
+            display = settings.COMMANDS[key]["display"]
+            await ctx.send(embed=to_embed(err(
+                f"⛔ Нет доступа к команде `{display}`.\n"
+                "Доступ настраивает администрация: `!настройки доступ`.")))
+            raise commands.CheckFailure("access")
+        if key == "украсть":
+            return  # у вора свой кулдаун внутри Economy.steal
+        gid = ctx.guild.id if ctx.guild else 0
+        keys = self._command_keys(ctx, key)
+        for current in keys:
+            wait = self.eco.cooldown_remaining(gid, ctx.author.id, current)
+            if wait > 0:
+                display = settings.COMMANDS[current]["display"]
+                await ctx.send(embed=to_embed(err(
+                    f"⏳ `{display}` на кулдауне.\n"
+                    f"Подожди ещё **{fmt_wait(wait)}**.")))
+                raise commands.CheckFailure("cooldown")
+        for current in keys:
+            if self.eco.command_cooldown(gid, current) > 0:
+                self.eco.mark_cooldown(gid, ctx.author.id, current)
+
+    async def cog_command_error(self, ctx, error):
+        if isinstance(error, (commands.CheckFailure, commands.CommandNotFound)):
+            return
+        await ctx.send(embed=to_embed(err(f"Ошибка команды: {error}")))
+
     def balance_embed(self, member) -> discord.Embed:
         uid = member.id
         acc = self.eco.get_account(uid)
@@ -637,6 +736,344 @@ class Gov(commands.Cog):
             except (discord.HTTPException, discord.Forbidden):
                 pass
 
+    # ---------- настройки ----------
+    @staticmethod
+    def _split_setting_key(text, resolver):
+        words = str(text or "").split()
+        for count in range(min(3, len(words)), 0, -1):
+            key = resolver(" ".join(words[:count]))
+            if key:
+                return key, " ".join(words[count:]).strip()
+        return None, str(text or "").strip()
+
+    def settings_overview_embed(self, guild) -> discord.Embed:
+        gid = guild.id
+        minimum = self.eco.setting(gid, "кража.минимум")
+        chance_max = self.eco.setting(gid, "кража.шанс_макс")
+        chance_min = self.eco.setting(gid, "кража.шанс_мин")
+        fine = self.eco.setting(gid, "кража.штраф")
+        fine_min = self.eco.setting(gid, "кража.штраф_мин")
+        cooldown = self.eco.command_cooldown(gid, "украсть")
+        price = self.eco.residence_price(gid)
+        commission = self.eco.setting(gid, "биржа.комиссия")
+        days = self.eco.setting(gid, "биржа.сессия")
+        limit = self.eco.setting(gid, "выдать.максимум")
+        e = discord.Embed(
+            title="⚙️ Настройки сервера", color=0x95A5A6,
+            description=(
+                f"Сервер: **{guild.name}**\n"
+                "Настройки действуют только на этом сервере. "
+                "Администрация всегда имеет доступ.\n\n"
+                "**Текущие параметры**\n"
+                f"🕵️ Кража: минимум **{fmt(minimum)}**, "
+                f"шанс **{chance_max}% → {chance_min}%**, "
+                f"штраф **{fine}%** (мин. {fmt(fine_min)})\n"
+                f"⏱ Кулдаун кражи: **{fmt_wait(cooldown) if cooldown else 'нет'}**\n"
+                f"🛂 ВНЖ: **{fmt(price)}**\n"
+                f"📊 Биржа: комиссия **{commission:g}%**, сессия **{days} дн.**\n"
+                f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n\n"
+                "`!настройки список` — все значения\n"
+                "`!настройки доступ` — доступ команд\n"
+                "`!настройки кулдауны` — кулдауны\n"
+                "`!настройки помощь` — как менять"))
+        e.set_footer(text="Настройки · только администрация")
+        return e
+
+    def settings_values_embed(self, guild) -> discord.Embed:
+        gid = guild.id
+        lines = []
+        for category in settings.CATEGORIES:
+            keys = [key for key, spec in settings.VALUE_SPECS.items()
+                    if spec["category"] == category]
+            if not keys:
+                continue
+            lines.append(f"**{category}**")
+            for key in keys:
+                mark = " · изменено" if self.eco.has_setting(gid, key) else ""
+                value = settings.format_value(key, self.eco.setting(gid, key))
+                lines.append(f"`{key}` = **{value}**{mark}")
+            lines.append("")
+        lines.append("**⏱ Кулдауны команд**")
+        any_cooldown = False
+        for key, info in settings.COMMANDS.items():
+            seconds = self.eco.command_cooldown(gid, key)
+            if seconds:
+                any_cooldown = True
+                lines.append(f"`кулдаун.{key}` = **{fmt_wait(seconds)}**")
+        if not any_cooldown:
+            lines.append("• все команды без кулдауна")
+        lines.append("\nИзменить: `!настройки <ключ> <значение>`")
+        e = discord.Embed(title="⚙️ Все настройки", color=0x95A5A6,
+                          description="\n".join(lines))
+        e.set_footer(text="Ключи можно писать через точку или пробел")
+        return e
+
+    def _role_mentions(self, guild, role_ids) -> str:
+        out = []
+        for role_id in role_ids:
+            role = guild.get_role(role_id) if guild else None
+            out.append(role.mention if role else f"`{role_id}`")
+        return ", ".join(out)
+
+    def settings_access_embed(self, guild) -> discord.Embed:
+        gid = guild.id
+        lines = ["Администрация всегда имеет доступ.\n"]
+        for key, info in settings.COMMANDS.items():
+            rule = self.eco.access_rule(gid, key)
+            level = settings.LEVEL_LABELS.get(rule["level"], rule["level"])
+            extra = ""
+            if rule["roles"]:
+                extra = " · " + self._role_mentions(guild, rule["roles"])
+            lines.append(f"{info['emoji']} `{info['display']}` — **{level}**{extra}")
+        lines.append("\nИзменить: `!настройки доступ <команда> <уровень>`")
+        lines.append("Уровни: `все` · `регулятор` · `админ` · `выкл`")
+        e = discord.Embed(title="⚙️ Доступ к командам", color=0x95A5A6,
+                          description="\n".join(lines))
+        e.set_footer(text="Доп. роли: !настройки доступ <команда> роль @роль")
+        return e
+
+    def settings_cooldowns_embed(self, guild) -> discord.Embed:
+        gid = guild.id
+        lines = []
+        for key, info in settings.COMMANDS.items():
+            seconds = self.eco.command_cooldown(gid, key)
+            shown = fmt_wait(seconds) if seconds else "без кулдауна"
+            lines.append(f"{info['emoji']} `{info['display']}` — **{shown}**")
+        lines.append("\nИзменить: `!настройки кулдаун <команда> <секунды|10м|1ч>`")
+        e = discord.Embed(title="⚙️ Кулдауны команд", color=0x95A5A6,
+                          description="\n".join(lines))
+        e.set_footer(text="0 или «выкл» — отключить кулдаун")
+        return e
+
+    def settings_help_embed(self) -> discord.Embed:
+        return discord.Embed(
+            title="⚙️ Настройки — помощь", color=0x95A5A6,
+            description=(
+                "**Только администрация.** Настройки хранятся отдельно для каждого сервера.\n\n"
+                "**Обзор и списки**\n"
+                "`!настройки` — текущие параметры\n"
+                "`!настройки список` — все значения\n"
+                "`!настройки доступ` — доступ команд\n"
+                "`!настройки кулдауны` — кулдауны\n\n"
+                "**Значения**\n"
+                "`!настройки <ключ> <значение>`\n"
+                "`!настройки внж.цена 50000`\n"
+                "`!настройки кража.шанс_макс 80`\n"
+                "`!настройки биржа.комиссия 2`\n"
+                "`!настройки выдать.максимум 100000`\n\n"
+                "**Доступ**\n"
+                "`!настройки доступ <команда> все|регулятор|админ|выкл`\n"
+                "`!настройки доступ <команда> роль @роль…`\n"
+                "`!настройки доступ <команда> +@роль` / `-@роль`\n"
+                "`!настройки доступ <команда> сброс`\n\n"
+                "**Кулдаун**\n"
+                "`!настройки кулдаун <команда> <секунды|10м|1ч>`\n"
+                "`!настройки кулдаун украсть 0` — отключить\n\n"
+                "**Сброс**\n"
+                "`!настройки сброс <ключ>` — один параметр\n"
+                "`!настройки сброс` — всё для этого сервера\n\n"
+                "Команды: " + ", ".join(f"`{k}`" for k in settings.COMMANDS)))
+
+    def setting_card_embed(self, guild_id, key) -> discord.Embed:
+        key = settings.resolve_value_key(key)
+        spec = settings.VALUE_SPECS[key]
+        value = self.eco.setting(guild_id, key)
+        custom = self.eco.has_setting(guild_id, key)
+        default = (self.eco.residence_price() if key == "внж.цена"
+                   else spec["default"])
+        lo = settings.format_value(key, spec["min"])
+        hi = settings.format_value(key, spec["max"])
+        e = discord.Embed(
+            title=f"⚙️ {spec['label']}", color=0x95A5A6,
+            description=(f"`{key}`\n"
+                         f"Сейчас: **{settings.format_value(key, value)}**\n"
+                         f"По умолчанию: {settings.format_value(key, default)}\n"
+                         f"Допустимо: {lo} — {hi}\n"
+                         f"Источник: **{'настроено для сервера' if custom else 'по умолчанию'}**\n\n"
+                         f"Изменить: `!настройки {key} <значение>`\n"
+                         f"Сброс: `!настройки сброс {key}`"))
+        return e
+
+    def access_card_embed(self, guild, key) -> discord.Embed:
+        key = settings.resolve_command_key(key)
+        info = settings.COMMANDS[key]
+        rule = self.eco.access_rule(guild.id, key)
+        level = settings.LEVEL_LABELS.get(rule["level"], rule["level"])
+        extra = self._role_mentions(guild, rule["roles"]) if rule["roles"] else "нет"
+        e = discord.Embed(
+            title=f"⚙️ Доступ · {info['label']}", color=0x95A5A6,
+            description=(f"`{info['display']}`\n"
+                         f"Уровень: **{level}**\n"
+                         f"Доп. роли: {extra}\n\n"
+                         f"`!настройки доступ {key} все|регулятор|админ|выкл`\n"
+                         f"`!настройки доступ {key} роль @роль…`\n"
+                         f"`!настройки доступ {key} +@роль` / `-@роль`\n"
+                         f"`!настройки доступ {key} сброс`"))
+        return e
+
+    def cooldown_card_embed(self, guild, key) -> discord.Embed:
+        key = settings.resolve_command_key(key)
+        info = settings.COMMANDS[key]
+        seconds = self.eco.command_cooldown(guild.id, key)
+        default = settings.COOLDOWN_DEFAULTS.get(key, 0)
+        e = discord.Embed(
+            title=f"⚙️ Кулдаун · {info['label']}", color=0x95A5A6,
+            description=(f"`{info['display']}`\n"
+                         f"Сейчас: **{fmt_wait(seconds) if seconds else 'без кулдауна'}**\n"
+                         f"По умолчанию: {fmt_wait(default) if default else 'без кулдауна'}\n\n"
+                         f"Изменить: `!настройки кулдаун {key} <секунды|10м|1ч>`\n"
+                         f"Сброс: `!настройки кулдаун {key} сброс`"))
+        return e
+
+    async def settings_set(self, ctx, guild_id, key, value_text):
+        if not value_text:
+            return await ctx.send(embed=self.setting_card_embed(guild_id, key))
+        spec = settings.VALUE_SPECS[key]
+        try:
+            old = self.eco.setting(guild_id, key)
+            new = self.eco.set_setting(guild_id, key, value_text)
+        except (ValueError, KeyError) as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        e = discord.Embed(
+            title=f"⚙️ {spec['label']}", color=0x2ECC71,
+            description=(f"`{key}`\n"
+                         f"Было: **{settings.format_value(key, old)}**\n"
+                         f"Стало: **{settings.format_value(key, new)}**\n\n"
+                         f"Вернуть: `!настройки сброс {key}`"))
+        await ctx.send(embed=e)
+
+    async def settings_access(self, ctx, guild_id, text):
+        key, rest = self._split_setting_key(text, settings.resolve_command_key)
+        if not key:
+            return await ctx.send(embed=to_embed(err(
+                "Неизвестная команда. Список: `!настройки доступ`.")))
+        if key in settings.LOCKED:
+            return await ctx.send(embed=to_embed(err(
+                "Доступ к этой команде закреплён за администрацией.")))
+        if not rest:
+            return await ctx.send(embed=self.access_card_embed(ctx.guild, key))
+        low = rest.casefold().replace("ё", "е").strip()
+        if low in ("сброс", "reset", "по умолчанию", "поумолчанию", "default"):
+            self.eco.reset_access(guild_id, key)
+            return await ctx.send(embed=self.access_card_embed(ctx.guild, key))
+        if (low.startswith("роль") or low.startswith("role")
+                or rest.startswith(("@", "<@&"))):
+            roles = self._role_targets(ctx, rest)
+            if not roles:
+                return await ctx.send(embed=to_embed(err(
+                    f"Укажи роли: `!настройки доступ {key} роль @роль`.")))
+            self.eco.set_access_roles(guild_id, key, [r.id for r in roles])
+            return await ctx.send(embed=self.access_card_embed(ctx.guild, key))
+        if low.startswith("+") or low.startswith("-"):
+            roles = self._role_targets(ctx, rest)
+            if not roles:
+                return await ctx.send(embed=to_embed(err(
+                    f"Укажи роль: `!настройки доступ {key} +@роль`.")))
+            try:
+                for role in roles:
+                    if low.startswith("+"):
+                        self.eco.add_access_role(guild_id, key, role.id)
+                    else:
+                        self.eco.remove_access_role(guild_id, key, role.id)
+            except ValueError as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.access_card_embed(ctx.guild, key))
+        level = settings.resolve_level(rest)
+        if level:
+            try:
+                self.eco.set_access_level(guild_id, key, level)
+            except ValueError as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.access_card_embed(ctx.guild, key))
+        return await ctx.send(embed=to_embed(err(
+            "Уровни: `все`, `регулятор`, `админ`, `выкл`.\n"
+            "Или роли: `роль @роль`, `+@роль`, `-@роль`.")))
+
+    async def settings_cooldown(self, ctx, guild_id, text):
+        key, rest = self._split_setting_key(text, settings.resolve_command_key)
+        if not key:
+            return await ctx.send(embed=to_embed(err(
+                "Неизвестная команда. Список: `!настройки кулдауны`.")))
+        if not rest:
+            return await ctx.send(embed=self.cooldown_card_embed(ctx.guild, key))
+        low = rest.casefold().replace("ё", "е").strip()
+        if low in ("сброс", "reset", "по умолчанию", "поумолчанию", "default"):
+            self.eco.reset_command_cooldown(guild_id, key)
+            return await ctx.send(embed=self.cooldown_card_embed(ctx.guild, key))
+        try:
+            seconds = settings.parse_seconds(rest)
+        except ValueError as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        self.eco.set_command_cooldown(guild_id, key, seconds)
+        return await ctx.send(embed=self.cooldown_card_embed(ctx.guild, key))
+
+    async def settings_reset(self, ctx, guild_id, text):
+        if not text or text.casefold() in ("все", "all", "сервер"):
+            self.eco.reset_guild_settings(guild_id)
+            return await ctx.send(embed=self.settings_overview_embed(ctx.guild))
+        key = settings.resolve_value_key(text)
+        if key:
+            self.eco.reset_setting(guild_id, key)
+            return await ctx.send(embed=self.setting_card_embed(guild_id, key))
+        key = settings.resolve_command_key(text)
+        if key:
+            self.eco.reset_access(guild_id, key)
+            self.eco.reset_command_cooldown(guild_id, key)
+            return await ctx.send(embed=self.access_card_embed(ctx.guild, key))
+        return await ctx.send(embed=to_embed(err(
+            "Неизвестный ключ. Смотри `!настройки список`.")))
+
+    @commands.command(name="настройки",
+                      aliases=["настройка", "конфиг", "сет", "settings", "cfg"])
+    async def settings_cmd(self, ctx, *, args: str = ""):
+        if not is_admin(ctx.author):
+            return await ctx.send(embed=to_embed(err(
+                "⛔ Настройки доступны только администрации.")))
+        if not ctx.guild:
+            return await ctx.send(embed=to_embed(err(
+                "Настройки работают только на сервере.")))
+        gid = ctx.guild.id
+        text = args.strip()
+        if not text:
+            return await ctx.send(embed=self.settings_overview_embed(ctx.guild))
+
+        parts = text.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е")
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if sub in ("обзор", "статус", "overview"):
+            return await ctx.send(embed=self.settings_overview_embed(ctx.guild))
+        if sub in ("список", "все", "значения", "values", "list"):
+            return await ctx.send(embed=self.settings_values_embed(ctx.guild))
+        if sub in ("доступ", "доступы", "access"):
+            if not rest:
+                return await ctx.send(embed=self.settings_access_embed(ctx.guild))
+            return await self.settings_access(ctx, gid, rest)
+        if sub in ("кулдаун", "кулдауны", "cooldown", "cooldowns", "кд"):
+            if not rest:
+                return await ctx.send(embed=self.settings_cooldowns_embed(ctx.guild))
+            return await self.settings_cooldown(ctx, gid, rest)
+        if sub in ("помощь", "help", "?"):
+            return await ctx.send(embed=self.settings_help_embed())
+        if sub in ("сброс", "reset"):
+            return await self.settings_reset(ctx, gid, rest)
+        if sub in ("установить", "set"):
+            key, value_text = self._split_setting_key(
+                rest, settings.resolve_value_key)
+            if not key:
+                return await ctx.send(embed=to_embed(err(
+                    "Неизвестный ключ. Смотри `!настройки список`.")))
+            return await self.settings_set(ctx, gid, key, value_text)
+
+        key, value_text = self._split_setting_key(text, settings.resolve_value_key)
+        if key:
+            return await self.settings_set(ctx, gid, key, value_text)
+        return await ctx.send(embed=to_embed(err(
+            "Неизвестная настройка.\n"
+            "`!настройки` — обзор\n"
+            "`!настройки список` — все ключи\n"
+            "`!настройки помощь` — как менять")))
+
     @commands.command(name="хелп", aliases=["помощь", "команды", "хэлп", "гайд"])
     async def help_cmd(self, ctx, section: str = ""):
         key = section.casefold().replace("ё", "е")
@@ -648,17 +1085,17 @@ class Gov(commands.Cog):
 
     @commands.command(name="цб")
     async def cb(self, ctx, *, args: str = ""):
-        if not is_regulator(ctx.author, self.eco):
+        if not can_use(self.eco, ctx.author, "цб"):
             return await ctx.send(embed=to_embed(err(
-                "⛔ Только для администрации, Центробанка и Минфина.")))
+                "⛔ Нет доступа к госбюджету.")))
         resp = self.eco.handle("!цб " + args)
         await ctx.send(embed=to_embed(resp), view=ActionView(self.eco, resp) if resp["buttons"] else None)
 
     @commands.command(name="арест")
     async def arrest(self, ctx, *, args: str = ""):
-        if not is_regulator(ctx.author, self.eco):
+        if not can_use(self.eco, ctx.author, "арест"):
             return await ctx.send(embed=to_embed(err(
-                "⛔ Только для администрации, Центробанка и Минфина.")))
+                "⛔ Нет доступа к аресту.")))
         parts = args.split()
         release = bool(parts) and parts[0].lower() == "вернуть"
         if release:
@@ -714,9 +1151,9 @@ class Gov(commands.Cog):
                              "`!счёт открыть [ID]` — открыть счёт\n"
                              "`!баланс` — профиль и кнопки банка")))
         if sub in ("создать", "открыть"):
-            if not is_regulator(ctx.author, self.eco):
+            if not can_use(self.eco, ctx.author, "банк.создать"):
                 return await ctx.send(embed=to_embed(err(
-                    "⛔ Только для администрации и регуляторов.")))
+                    "⛔ Нет доступа к созданию банка.")))
             target = ctx.message.mentions[0] if ctx.message.mentions else ctx.author
             words = [w for w in rest.split() if not w.startswith("<@")]
             name = " ".join(words).strip()[:100]
@@ -773,7 +1210,7 @@ class Gov(commands.Cog):
             if role not in roles and not getattr(role, "is_default", lambda: False)():
                 roles.append(role)
         for token in text.split():
-            value = token.strip("<@&>").strip()
+            value = token.strip().lstrip("+-").strip("<@&>").strip()
             if not value.isdigit() or not ctx.guild:
                 continue
             role = ctx.guild.get_role(int(value))
@@ -870,9 +1307,9 @@ class Gov(commands.Cog):
 
     @commands.command(name="выдать", aliases=["начислить", "выдатьденьги"])
     async def grant_money(self, ctx, *, args: str = ""):
-        if not is_admin(ctx.author):
+        if not can_use(self.eco, ctx.author, "выдать"):
             return await ctx.send(embed=to_embed(err(
-                "⛔ Выдавать деньги может только администрация.")))
+                "⛔ Нет доступа к выдаче денег.")))
         if not args.strip():
             return await ctx.send(embed=to_embed(err(
                 "Использование: `!выдать <сумма>` или `!выдать @человек <сумма>`")))
@@ -893,6 +1330,10 @@ class Gov(commands.Cog):
             amount = parse_amount(tokens[-1])
             if amount is None:
                 raise ValueError("Укажи сумму числом.")
+            limit = int(self.eco.setting(ctx.guild.id if ctx.guild else 0,
+                                         "выдать.максимум"))
+            if limit and amount > limit:
+                raise ValueError(f"Лимит одной выдачи — {fmt(limit)}.")
             rec = self.eco.grant_money(target.id, amount, admin=ctx.author.id)
         except (WalletError, ValueError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
@@ -923,19 +1364,20 @@ class Gov(commands.Cog):
                              "`!внж забрать @человек`")))
 
         if sub in ("цена", "price"):
-            if not is_regulator(ctx.author, self.eco):
+            if not can_use(self.eco, ctx.author, "внж.управление"):
                 return await ctx.send(embed=to_embed(err(
-                    "⛔ Только для администрации и регуляторов.")))
+                    "⛔ Нет доступа к управлению ВНЖ.")))
+            gid = ctx.guild.id if ctx.guild else 0
             if not rest.strip():
                 return await ctx.send(embed=discord.Embed(
                     title="🛂 Цена ВНЖ", color=0xF1C40F,
-                    description=(f"Сейчас: **{fmt(self.eco.residence_price())}**\n"
+                    description=(f"Сейчас: **{fmt(self.eco.residence_price(gid))}**\n"
                                  "Изменить: `!внж цена <сумма>`")))
             try:
                 amount = parse_amount(rest)
                 if amount is None:
                     raise ValueError("Укажи число.")
-                price = self.eco.set_residence_price(amount)
+                price = self.eco.set_residence_price(amount, guild_id=gid)
             except (WalletError, ValueError) as e:
                 return await ctx.send(embed=to_embed(err(str(e))))
             return await ctx.send(embed=discord.Embed(
@@ -943,9 +1385,9 @@ class Gov(commands.Cog):
                 description=f"Новая цена: **{fmt(price)}**"))
 
         if sub in ("выдать", "grant", "забрать", "revoke"):
-            if not is_regulator(ctx.author, self.eco):
+            if not can_use(self.eco, ctx.author, "внж.управление"):
                 return await ctx.send(embed=to_embed(err(
-                    "⛔ Только для администрации и регуляторов.")))
+                    "⛔ Нет доступа к управлению ВНЖ.")))
             target = ctx.message.mentions[0] if ctx.message.mentions else None
             words = [w for w in rest.split() if not w.startswith("<@")]
             if target is None and words and words[0].isdigit():
@@ -977,14 +1419,15 @@ class Gov(commands.Cog):
             return await ctx.send(embed=discord.Embed(
                 title="✅ ВНЖ выдан", color=0x2ECC71,
                 description=(f"<@{target.id}> · номер **{permit['number']}**\n"
-                             f"Выдан администратором <@{ctx.author.id}>")))
+                             f"Выдал: <@{ctx.author.id}>")))
 
         if sub in ("купить", "buy"):
             if has_role(ctx.author, BANKRUPT_ROLE):
                 return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
             if self.eco.residence_of(ctx.author.id):
                 return await ctx.send(embed=to_embed(err("У тебя уже есть ВНЖ.")))
-            price = self.eco.residence_price()
+            gid = ctx.guild.id if ctx.guild else 0
+            price = self.eco.residence_price(gid)
             acc = self.eco.get_account(ctx.author.id)
             available = num(acc["cash"]) + num(acc["bank"])
             if available < price:
@@ -994,7 +1437,7 @@ class Gov(commands.Cog):
             try:
                 if isinstance(ctx.author, discord.Member) and ctx.guild:
                     added = await self.grant_residence_role(ctx.author, ctx.guild)
-                rec = self.eco.buy_residence(ctx.author.id)
+                rec = self.eco.buy_residence(ctx.author.id, guild_id=gid)
             except (ResidenceError, WalletError, ValueError) as e:
                 if added:
                     await self.remove_residence_role(ctx.author, ctx.guild)
@@ -1011,7 +1454,7 @@ class Gov(commands.Cog):
             return await ctx.send(embed=e)
 
         permit = self.eco.residence_of(ctx.author.id)
-        price = self.eco.residence_price()
+        price = self.eco.residence_price(ctx.guild.id if ctx.guild else 0)
         if permit:
             e = discord.Embed(
                 title="🛂 ВНЖ", color=0x2ECC71,
@@ -1053,7 +1496,8 @@ class Gov(commands.Cog):
             return await ctx.send(embed=to_embed(err("Укажи сумму числом или `все`.")))
         try:
             amount = parse_amount(left[-1])
-            rec = self.eco.steal(ctx.author.id, target.id, amount)
+            rec = self.eco.steal(ctx.author.id, target.id, amount,
+                                 guild_id=ctx.guild.id if ctx.guild else 0)
         except (WalletError, ValueError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
 
@@ -1183,7 +1627,9 @@ class Gov(commands.Cog):
             if not parts:
                 resp = business.registry(self.eco, 0)
             elif len(business.norm_key(sub)) == 13:
-                resp = business.card(self.eco, sub, is_regulator(ctx.author, self.eco))
+                resp = business.card(
+                    self.eco, sub,
+                    can_use(self.eco, ctx.author, "бизреестр.управление"))
             elif sub.isdigit():
                 resp = business.registry(self.eco, int(sub) - 1)
             elif sub in ("помощь", "help"):
@@ -1195,9 +1641,9 @@ class Gov(commands.Cog):
                                         "`передать ID @человек`, `пересчитать ID`, `удалить ID`, `очистить`"),
                         "color": "5865F2", "footer": "Государственный реестр компаний", "buttons": []}
             else:
-                if not is_regulator(ctx.author, self.eco):
+                if not can_use(self.eco, ctx.author, "бизреестр.управление"):
                     return await ctx.send(embed=to_embed(err(
-                        "⛔ Только для администрации и регуляторов.")))
+                        "⛔ Нет доступа к управлению компаниями.")))
                 key = business.norm_key(parts[1]) if len(parts) > 1 else ""
                 if sub == "удалить":
                     c = business.delete(self.eco, key)
@@ -1241,6 +1687,7 @@ class Gov(commands.Cog):
     async def exchange(self, ctx, *, args: str = ""):
         parts = args.split()
         sub = parts[0].lower() if parts else ""
+        gid = ctx.guild.id if ctx.guild else 0
         try:
             if not sub or sub in ("помощь", "help", "0"):
                 resp = market.help_page()
@@ -1249,11 +1696,14 @@ class Gov(commands.Cog):
             elif sub.isdigit():
                 resp = market.quotes(self.eco, int(sub) - 1)
             elif sub in ("старт", "стоп", "цена"):
-                if not is_regulator(ctx.author, self.eco):
+                if not can_use(self.eco, ctx.author, "биржа.управление"):
                     return await ctx.send(embed=to_embed(err(
-                        "⛔ Только для администрации и регуляторов.")))
+                        "⛔ Нет доступа к управлению биржей.")))
                 if sub == "старт":
-                    days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 7
+                    if len(parts) > 1 and parts[1].isdigit():
+                        days = int(parts[1])
+                    else:
+                        days = int(self.eco.setting(gid, "биржа.сессия"))
                     until, start = market.open_session(self.eco, days)
                     resp = {"title": "📊 Биржа открыта", "color": "2ecc71", "footer": "",
                             "description": f"Сессия на **{days}** дн.\nИндекс-5 стартует с базой "
@@ -1273,9 +1723,11 @@ class Gov(commands.Cog):
                     return await ctx.send(embed=to_embed(err(
                         "Использование: `!биржа купить|продать <ID> <кол-во>`")))
                 if sub == "купить":
-                    resp = market.buy(self.eco, ctx.author.id, parts[1], int(parts[2]))
+                    resp = market.buy(self.eco, ctx.author.id, parts[1],
+                                      int(parts[2]), guild_id=gid)
                 else:
-                    resp = market.sell(self.eco, ctx.author.id, parts[1], int(parts[2]))
+                    resp = market.sell(self.eco, ctx.author.id, parts[1],
+                                       int(parts[2]), guild_id=gid)
                 events = resp.pop("events", None)
                 if events:
                     await apply_events(ctx.guild, self.eco, events)

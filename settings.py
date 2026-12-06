@@ -1,0 +1,288 @@
+# -*- coding: utf-8 -*-
+"""Реестр настроек сервера: значения экономики, доступ и кулдауны команд.
+
+Модуль не зависит от economy.py, чтобы его могли импортировать и экономика,
+и Discord-бот. Все значения хранятся в Economy.d["settings"]["guilds"].
+"""
+from __future__ import annotations
+
+import math
+import re
+
+MAX_COOLDOWN = 2_592_000  # 30 дней
+
+LEVELS = ("все", "регулятор", "админ", "выкл")
+LEVEL_LABELS = {
+    "все": "Все",
+    "регулятор": "Регуляторы",
+    "админ": "Админы",
+    "выкл": "Выключено",
+}
+LEVEL_ALIASES = {
+    "все": "все", "всем": "все", "all": "все", "everyone": "все",
+    "регулятор": "регулятор", "регуляторы": "регулятор", "рег": "регулятор",
+    "regulator": "регулятор", "regulators": "регулятор",
+    "админ": "админ", "админы": "админ", "администрация": "админ",
+    "admin": "админ", "administrator": "админ",
+    "выкл": "выкл", "выключено": "выкл", "нет": "выкл", "off": "выкл",
+    "none": "выкл", "disable": "выкл", "disabled": "выкл",
+}
+
+# Ключ команды -> описание. Ключи уже нормализованы (ё -> е, разделители -> точка).
+COMMANDS = {
+    "хелп": {"display": "!хелп", "label": "Помощь", "emoji": "📖",
+             "level": "все", "category": "Основное"},
+    "баланс": {"display": "!баланс", "label": "Баланс", "emoji": "💵",
+               "level": "все", "category": "Экономика"},
+    "банк": {"display": "!банк", "label": "Банки", "emoji": "🏦",
+             "level": "все", "category": "Экономика"},
+    "банк.создать": {"display": "!банк создать", "label": "Создание банка",
+                     "emoji": "🏦", "level": "регулятор", "category": "Экономика"},
+    "счет": {"display": "!счёт", "label": "Банковский счёт", "emoji": "🏦",
+             "level": "все", "category": "Экономика"},
+    "украсть": {"display": "!украсть", "label": "Воровство", "emoji": "🕵️",
+                "level": "все", "category": "Экономика"},
+    "бизреестр": {"display": "!бизреестр", "label": "Реестр компаний",
+                  "emoji": "🏢", "level": "все", "category": "Бизнес"},
+    "бизреестр.управление": {"display": "!бизреестр (управление)",
+                             "label": "Управление компаниями", "emoji": "🏢",
+                             "level": "регулятор", "category": "Бизнес"},
+    "биржа": {"display": "!биржа", "label": "Биржа", "emoji": "📊",
+              "level": "все", "category": "Биржа"},
+    "биржа.управление": {"display": "!биржа старт/стоп/цена",
+                         "label": "Управление биржей", "emoji": "📊",
+                         "level": "регулятор", "category": "Биржа"},
+    "внж": {"display": "!внж", "label": "ВНЖ", "emoji": "🛂",
+            "level": "все", "category": "ВНЖ"},
+    "внж.управление": {"display": "!внж цена/выдать/забрать",
+                       "label": "Управление ВНЖ", "emoji": "🛂",
+                       "level": "регулятор", "category": "ВНЖ"},
+    "цб": {"display": "!цб", "label": "Госбюджет", "emoji": "🏛",
+           "level": "регулятор", "category": "Регулирование"},
+    "арест": {"display": "!арест", "label": "Арест", "emoji": "🚔",
+              "level": "регулятор", "category": "Регулирование"},
+    "выдать": {"display": "!выдать", "label": "Выдача денег", "emoji": "💸",
+               "level": "админ", "category": "Администрирование"},
+    "рег": {"display": "!рег", "label": "Регуляторы", "emoji": "🔐",
+            "level": "админ", "category": "Администрирование"},
+    "настройки": {"display": "!настройки", "label": "Настройки", "emoji": "⚙️",
+                  "level": "админ", "category": "Администрирование"},
+}
+
+# Эти команды нельзя открыть никому, кроме администрации.
+LOCKED = {"рег", "настройки"}
+
+COMMAND_ALIASES = {
+    "помощь": "хелп", "команды": "хелп", "хэлп": "хелп", "гайд": "хелп",
+    "банки": "банк", "банк.открыть": "банк.создать",
+    "счет.открыть": "счет", "счет.закрыть": "счет",
+    "счет.снять": "счет", "счет.пополнить": "счет",
+    "кража": "украсть", "ограбить": "украсть", "воровство": "украсть",
+    "бизнес": "бизреестр", "компании": "бизреестр",
+    "бизреестр.привязать": "бизреестр.управление",
+    "бизреестр.закрыть": "бизреестр.управление",
+    "бизреестр.открыть": "бизреестр.управление",
+    "бизреестр.передать": "бизреестр.управление",
+    "бизреестр.пересчитать": "бизреестр.управление",
+    "бизреестр.удалить": "бизреестр.управление",
+    "бизреестр.очистить": "бизреестр.управление",
+    "бизнес.управление": "бизреестр.управление",
+    "биржа.старт": "биржа.управление", "биржа.стоп": "биржа.управление",
+    "биржа.цена": "биржа.управление", "биржа.админ": "биржа.управление",
+    "внж.цена": "внж.управление", "внж.выдать": "внж.управление",
+    "внж.забрать": "внж.управление", "внж.админ": "внж.управление",
+    "регулятор": "рег", "регуляторы": "рег",
+    "выдача": "выдать", "начислить": "выдать",
+    "настройка": "настройки", "конфиг": "настройки", "сет": "настройки",
+    "settings": "настройки", "cfg": "настройки",
+    "арестовать": "арест", "цб": "цб",
+}
+
+COOLDOWN_DEFAULTS = {"украсть": 600}
+
+VALUE_SPECS = {
+    "кража.минимум": {
+        "label": "Минимальная сумма кражи", "default": 100, "min": 1,
+        "max": 10_000_000, "kind": "int", "unit": "в.р.",
+        "category": "🕵️ Кража",
+        "aliases": ("кража.мин", "кража.минимальная", "theft.min",
+                    "theft.minimum"),
+    },
+    "кража.шанс_макс": {
+        "label": "Максимальный шанс кражи", "default": 70, "min": 0,
+        "max": 100, "kind": "int", "unit": "%",
+        "category": "🕵️ Кража",
+        "aliases": ("кража.шанс", "кража.макс", "theft.chance.max",
+                    "theft.chance"),
+    },
+    "кража.шанс_мин": {
+        "label": "Минимальный шанс кражи", "default": 30, "min": 0,
+        "max": 100, "kind": "int", "unit": "%",
+        "category": "🕵️ Кража",
+        "aliases": ("кража.мин.шанс", "theft.chance.min"),
+    },
+    "кража.штраф": {
+        "label": "Штраф при провале", "default": 25, "min": 0,
+        "max": 100, "kind": "int", "unit": "%",
+        "category": "🕵️ Кража",
+        "aliases": ("кража.процент", "кража.штраф.процент", "theft.fine",
+                    "theft.fine.rate"),
+    },
+    "кража.штраф_мин": {
+        "label": "Минимальная компенсация жертве", "default": 100,
+        "min": 0, "max": 10_000_000, "kind": "int", "unit": "в.р.",
+        "category": "🕵️ Кража",
+        "aliases": ("кража.компенсация", "кража.компенсация.мин",
+                    "theft.fine.min"),
+    },
+    "внж.цена": {
+        "label": "Цена ВНЖ", "default": 50_000, "min": 1,
+        "max": 100_000_000, "kind": "int", "unit": "в.р.",
+        "category": "🛂 ВНЖ",
+        "aliases": ("внж.стоимость", "внж.price", "residence.price"),
+    },
+    "биржа.комиссия": {
+        "label": "Комиссия биржи", "default": 1, "min": 0, "max": 50,
+        "kind": "float", "unit": "%", "category": "📊 Биржа",
+        "aliases": ("биржа.процент", "market.commission", "market.fee"),
+    },
+    "биржа.сессия": {
+        "label": "Длительность сессии", "default": 7, "min": 1,
+        "max": 365, "kind": "int", "unit": "дн.", "category": "📊 Биржа",
+        "aliases": ("биржа.дней", "биржа.дни", "market.days",
+                    "market.session"),
+    },
+    "выдать.максимум": {
+        "label": "Лимит одной выдачи", "default": 0, "min": 0,
+        "max": 1_000_000_000, "kind": "int", "unit": "в.р.",
+        "category": "💸 Выдача",
+        "aliases": ("выдать.лимит", "выдача.лимит", "grant.max",
+                    "grant.limit"),
+    },
+}
+
+CATEGORIES = ("🕵️ Кража", "🛂 ВНЖ", "📊 Биржа", "💸 Выдача")
+
+
+def _norm(text) -> str:
+    s = str(text or "").strip().casefold().replace("ё", "е")
+    s = re.sub(r"[\s_\-:/]+", ".", s)
+    return s.strip(".")
+
+
+def _build_value_aliases() -> dict[str, str]:
+    out = {}
+    for key, spec in VALUE_SPECS.items():
+        out[_norm(key)] = key
+        for alias in spec.get("aliases", ()):
+            out[_norm(alias)] = key
+    return out
+
+
+VALUE_ALIASES = _build_value_aliases()
+
+
+def resolve_value_key(text) -> str | None:
+    return VALUE_ALIASES.get(_norm(text))
+
+
+def resolve_command_key(text) -> str | None:
+    raw = _norm(text)
+    if raw in COMMAND_ALIASES:
+        return COMMAND_ALIASES[raw]
+    if raw in COMMANDS:
+        return raw
+    return None
+
+
+def command_key(name) -> str | None:
+    """Нормализует qualified_name команды Discord в ключ настроек."""
+    return resolve_command_key(name)
+
+
+def resolve_level(text) -> str | None:
+    raw = _norm(text).strip("@")
+    return LEVEL_ALIASES.get(raw)
+
+
+def format_value(key: str, value) -> str:
+    spec = VALUE_SPECS.get(key)
+    if not spec:
+        return str(value)
+    value = coerce_value(key, value)
+    if key == "выдать.максимум" and not value:
+        return "без лимита"
+    if spec["kind"] == "float":
+        shown = f"{value:g}"
+    else:
+        shown = f"{int(value):,}".replace(",", " ")
+    unit = spec.get("unit", "")
+    if unit == "%":
+        return f"{shown}%"
+    if unit == "дн.":
+        return f"{shown} дн."
+    if unit == "в.р.":
+        return f"{shown} в.р."
+    return f"{shown} {unit}".strip()
+
+
+def coerce_value(key: str, raw):
+    spec = VALUE_SPECS.get(key)
+    if not spec:
+        raise KeyError(f"Неизвестная настройка: {key}")
+    if isinstance(raw, str):
+        text = raw.strip().casefold().replace(" ", "").replace(",", ".")
+        for suffix in ("в.р.", "в.р", "вр", "%", "дн.", "дней", "дн"):
+            if text.endswith(suffix):
+                text = text[: -len(suffix)]
+        if key == "выдать.максимум" and text in ("выкл", "off", "нет", "безлимита"):
+            text = "0"
+        try:
+            value = float(text)
+        except ValueError:
+            raise ValueError(f"«{raw}» — не число.") from None
+    else:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError("Значение должно быть числом.") from None
+    if not math.isfinite(value):
+        raise ValueError("Значение должно быть конечным числом.")
+    if spec["kind"] == "int":
+        value = int(round(value))
+    else:
+        value = round(value, 2)
+    if value < spec["min"] or value > spec["max"]:
+        lo = format_value(key, spec["min"]) if spec["min"] else "0"
+        hi = format_value(key, spec["max"])
+        raise ValueError(f"{spec['label']}: допустимо от {lo} до {hi}.")
+    return value
+
+
+def parse_seconds(text) -> int:
+    raw = str(text or "").strip().casefold().replace(" ", "")
+    if raw in ("0", "выкл", "off", "нет", "сброс", "reset"):
+        return 0
+    match = re.fullmatch(r"(\d+(?:[.,]\d+)?)([a-zа-я]*)", raw)
+    if not match:
+        raise ValueError("Укажи секунды: `600`, `10м`, `1ч` или `0`.")
+    value = float(match.group(1).replace(",", "."))
+    suffix = match.group(2)
+    if suffix in ("м", "мин", "m", "min", "minutes"):
+        value *= 60
+    elif suffix in ("ч", "час", "h", "hour", "hours"):
+        value *= 3600
+    elif suffix in ("д", "дн", "d", "day", "days"):
+        value *= 86_400
+    elif suffix not in ("", "с", "сек", "s", "sec", "seconds"):
+        raise ValueError("Не понимаю единицу времени. Используй `с`, `м`, `ч` или `д`.")
+    seconds = int(round(value))
+    if seconds < 0:
+        raise ValueError("Кулдаун не может быть отрицательным.")
+    if seconds > MAX_COOLDOWN:
+        raise ValueError("Максимальный кулдаун — 30 дней.")
+    return seconds
+
+
+def default_level(key: str) -> str:
+    return COMMANDS.get(key, {}).get("level", "все")

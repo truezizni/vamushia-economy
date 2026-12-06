@@ -8,6 +8,7 @@ from pathlib import Path
 
 import business
 import market
+import settings
 from economy import (AccountError, Economy, InsufficientFunds, ResidenceError,
                      TheftCooldown, TheftError)
 
@@ -328,6 +329,136 @@ class GrantMoneyTest(Base):
         with self.assertRaises(ValueError):
             self.eco.grant_money(UID, -100)
         self.assertEqual(self.eco.get_account(UID)["cash"], 5000)
+
+
+class SettingsTest(Base):
+    GID = "999888777"
+
+    def test_defaults(self):
+        self.assertEqual(self.eco.setting(self.GID, "кража.минимум"), 100)
+        self.assertEqual(self.eco.setting(self.GID, "кража.шанс_макс"), 70)
+        self.assertEqual(self.eco.setting(self.GID, "кража.шанс_мин"), 30)
+        self.assertEqual(self.eco.command_cooldown(self.GID, "украсть"), 600)
+        self.assertEqual(self.eco.command_cooldown(self.GID, "баланс"), 0)
+        rule = self.eco.access_rule(self.GID, "биржа.управление")
+        self.assertEqual(rule["level"], "регулятор")
+        self.assertEqual(rule["roles"], [])
+        self.assertFalse(rule["custom"])
+
+    def test_set_values_and_aliases(self):
+        self.assertEqual(self.eco.set_setting(self.GID, "кража мин", 250), 250)
+        self.assertEqual(self.eco.setting(self.GID, "кража.минимум"), 250)
+        self.assertEqual(self.eco.set_setting(self.GID, "биржа комиссия", 2.5), 2.5)
+        self.assertEqual(self.eco.setting(self.GID, "биржа.комиссия"), 2.5)
+        self.assertEqual(self.eco.set_setting(self.GID, "выдать лимит", 10000), 10000)
+        self.assertEqual(self.eco.setting(self.GID, "выдать.максимум"), 10000)
+
+    def test_values_persist_and_are_per_guild(self):
+        self.eco.set_setting(self.GID, "кража.минимум", 250)
+        self.eco.set_setting("111", "кража.минимум", 700)
+        self.assertEqual(self.eco.setting("222", "кража.минимум"), 100)
+        reloaded = Economy(self.path)
+        self.assertEqual(reloaded.setting(self.GID, "кража.минимум"), 250)
+        self.assertEqual(reloaded.setting("111", "кража.минимум"), 700)
+
+    def test_value_validation(self):
+        with self.assertRaises(ValueError):
+            self.eco.set_setting(self.GID, "кража.шанс_макс", 150)
+        with self.assertRaises(ValueError):
+            self.eco.set_setting(self.GID, "кража.шанс_мин", 90)
+        self.eco.set_setting(self.GID, "кража.шанс_макс", 80)
+        with self.assertRaises(ValueError):
+            self.eco.set_setting(self.GID, "кража.шанс_мин", 81)
+        self.eco.set_setting(self.GID, "кража.шанс_мин", 20)
+        with self.assertRaises(ValueError):
+            self.eco.set_setting(self.GID, "кража.шанс_макс", 10)
+        with self.assertRaises(ValueError):
+            self.eco.set_setting(self.GID, "внж.цена", 0)
+        with self.assertRaises(KeyError):
+            self.eco.set_setting(self.GID, "нет.такого", 1)
+
+    def test_residence_price_per_guild(self):
+        self.eco.set_setting(self.GID, "внж.цена", 12345)
+        self.assertEqual(self.eco.residence_price(self.GID), 12345)
+        self.assertEqual(self.eco.residence_price(), 50000)
+        rec = self.eco.buy_residence(UID, guild_id=self.GID)
+        self.assertEqual(rec["amount"], 12345)
+        self.assertEqual(self.eco.residence_of(UID)["paid"], 12345)
+        self.assertTrue(self.eco.reset_setting(self.GID, "внж.цена"))
+        self.assertEqual(self.eco.residence_price(self.GID), 50000)
+
+    def test_access_levels_and_roles(self):
+        rule = self.eco.set_access_level(self.GID, "биржа управление", "админ")
+        self.assertEqual(rule["level"], "админ")
+        self.assertTrue(rule["custom"])
+        self.eco.set_access_roles(self.GID, "биржа.управление", [501, "502", 501])
+        rule = self.eco.access_rule(self.GID, "биржа.управление")
+        self.assertEqual(rule["roles"], [501, 502])
+        self.eco.add_access_role(self.GID, "биржа.управление", 503)
+        self.assertEqual(self.eco.access_rule(self.GID, "биржа.управление")["roles"],
+                         [501, 502, 503])
+        self.eco.remove_access_role(self.GID, "биржа.управление", 501)
+        self.assertEqual(self.eco.access_rule(self.GID, "биржа.управление")["roles"],
+                         [502, 503])
+        self.assertTrue(self.eco.reset_access(self.GID, "биржа.управление"))
+        self.assertEqual(self.eco.access_rule(self.GID, "биржа.управление")["level"],
+                         "регулятор")
+        with self.assertRaises(ValueError):
+            self.eco.set_access_level(self.GID, "настройки", "все")
+        with self.assertRaises(ValueError):
+            self.eco.set_access_roles(self.GID, "рег", [1])
+
+    def test_cooldowns(self):
+        self.assertEqual(self.eco.set_command_cooldown(self.GID, "баланс", 120), 120)
+        self.assertEqual(self.eco.command_cooldown(self.GID, "баланс"), 120)
+        self.assertEqual(self.eco.cooldown_remaining(self.GID, UID, "баланс"), 0)
+        self.eco.mark_cooldown(self.GID, UID, "баланс")
+        wait = self.eco.cooldown_remaining(self.GID, UID, "баланс")
+        self.assertGreater(wait, 110)
+        self.assertLessEqual(wait, 120)
+        self.assertTrue(self.eco.reset_cooldown(self.GID, UID, "баланс"))
+        self.assertEqual(self.eco.cooldown_remaining(self.GID, UID, "баланс"), 0)
+        self.assertTrue(self.eco.reset_command_cooldown(self.GID, "баланс"))
+        self.assertEqual(self.eco.command_cooldown(self.GID, "баланс"), 0)
+
+    def test_theft_uses_guild_settings(self):
+        self.eco.set_command_cooldown(self.GID, "украсть", 0)
+        self.eco.set_setting(self.GID, "кража.минимум", 500)
+        self.eco.set_setting(self.GID, "кража.шанс_макс", 80)
+        self.eco.set_setting(self.GID, "кража.шанс_мин", 40)
+        self.eco.get_account(OTHER)["cash"] = 10000.0
+        with self.assertRaises(TheftError):
+            self.eco.steal(UID, OTHER, 400, rng=lambda: 0.0, guild_id=self.GID)
+        rec = self.eco.steal(UID, OTHER, 500, rng=lambda: 0.0, guild_id=self.GID)
+        self.assertTrue(rec["success"])
+        self.assertEqual(rec["chance"], 78.0)
+        self.assertEqual(rec["cooldown"], 0)
+        rec = self.eco.steal(UID, OTHER, 500, rng=lambda: 0.0, guild_id=self.GID)
+        self.assertTrue(rec["success"])
+
+    def test_theft_fine_settings(self):
+        self.eco.set_setting(self.GID, "кража.штраф", 50)
+        self.eco.set_setting(self.GID, "кража.штраф_мин", 200)
+        self.eco.get_account(OTHER)["cash"] = 10000.0
+        rec = self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.99,
+                             guild_id=self.GID)
+        self.assertFalse(rec["success"])
+        self.assertEqual(rec["fine"], 500)
+
+    def test_reset_guild(self):
+        self.eco.set_setting(self.GID, "кража.минимум", 300)
+        self.eco.set_access_level(self.GID, "биржа", "админ")
+        self.eco.set_command_cooldown(self.GID, "биржа", 60)
+        self.assertTrue(self.eco.reset_guild_settings(self.GID))
+        self.assertEqual(self.eco.setting(self.GID, "кража.минимум"), 100)
+        self.assertEqual(self.eco.access_rule(self.GID, "биржа")["level"], "все")
+        self.assertEqual(self.eco.command_cooldown(self.GID, "биржа"), 0)
+
+    def test_market_fee_helper(self):
+        self.assertEqual(market._fee(0, 1), 0)
+        self.assertEqual(market._fee(1000, 0), 0)
+        self.assertEqual(market._fee(1000, 1), 10)
+        self.assertEqual(market._fee(1000, 2.5), 25)
 
 
 class BusinessTest(Base):
