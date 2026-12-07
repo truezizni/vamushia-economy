@@ -14,8 +14,9 @@ from discord.ext import commands
 import business
 import market
 import settings
-from economy import (AccountError, Economy, InsufficientFunds, ResidenceError,
-                     WalletError, fmt, fmt_wait, num, parse_amount)
+from economy import (AccountError, Economy, InsufficientFunds, PartyError,
+                     ResidenceError, WalletError, fmt, fmt_wait, num,
+                     parse_amount)
 
 DATA = Path(os.getenv("GOV_DATA") or (Path(__file__).resolve().parent / "data" / "gov_data.json"))
 ADMIN_ROLE = int(os.getenv("ADMIN_ROLE_ID", "1571220473088581765"))
@@ -75,16 +76,19 @@ HELP_PAGES = [
      "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
      "**📖 Разделы помощи**\n"
      "`!хелп` — этот гайд\n"
-     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп рег` · `!хелп настройки`"),
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп партии` · `!хелп рег` · `!хелп настройки`"),
     ("budget", "🏛 Госбюджет", "3498db",
      "**`!цб`** — дашборд, 8 страниц с кнопками ◀ ▶\n"
      "**`!цб 0…7`** — открыть страницу\n"
      "**`!цб ко`** — пересчитать компании\n"
      "**`!цб люди`** — пересчитать богатство и роли (топ-25)\n"
      "**`!цб рп <ключ> <значение>`** — служебные РП-показатели\n"
-     "ключи: `gdp m2 priv rgov spend co tax cb usd base sync sec1…sec6`\n"
+     "ключи: `gdp money priv rgov spend co tax cb usd base sync sec1…sec6`\n"
+     "**`!цб казна +<сумма>`** — эмиссия в казну\n"
+     "**`!цб казна -<сумма>`** — изъять из казны\n"
      "**`!цб миграция`** — перенести старые атрибуты Juniper\n"
      "**`!цб население N`** — задать население DS\n\n"
+     "В бюджете считается средняя зарплата в в.р. и USD (DS и РП).\n\n"
      "**🔒 Арест — администрация и регуляторы**\n"
      "**`!арест @человек <сумма|все>`** — списать наличные, затем счёт; остаток в резерв\n"
      "**`!арест вернуть @человек <сумма|все>`** — вернуть из резерва наличными"),
@@ -176,7 +180,24 @@ HELP_PAGES = [
      "`!настройки сброс` — всё для сервера\n\n"
      "Ключи: `кража.минимум`, `кража.шанс_макс`, `кража.шанс_мин`, "
      "`кража.штраф`, `кража.штраф_мин`, `внж.цена`, `биржа.комиссия`, "
-     "`биржа.сессия`, `выдать.максимум`."),
+     "`биржа.сессия`, `выдать.максимум`, `партия.пошлина`."),
+    ("parties", "🎉 Партии", "9b59b6",
+     "**`!партия`** — список партий (формируется автоматически)\n"
+     "**`!партия инфо <ID|название>`** — карточка\n"
+     "**`!партия создать <название>`** — создать партию\n"
+     "**`!партия вступить <ID|название>`** — вступить\n"
+     "**`!партия выйти`** — выйти из партии\n"
+     "**`!партия участники [ID]`** — состав\n\n"
+     "**Владелец партии**\n"
+     "`!партия название <новое>` · `!партия описание <текст>`\n"
+     "`!партия открыть` · `!партия закрыть` — приём участников\n"
+     "`!партия добавить @человек` · `!партия исключить @человек`\n"
+     "`!партия передать @человек` · `!партия удалить`\n\n"
+     "**Регуляторы**\n"
+     "`!партия управление <ID> инфо|название|описание|открыть|закрыть|"
+     "добавить|исключить|передать|удалить`\n\n"
+     "Пошлина за создание по умолчанию **бесплатно**. "
+     "Изменить: `!настройки партия.пошлина <сумма>`."),
 ]
 HELP_ALIASES = {
     "старт": 0, "начало": 0, "0": 0,
@@ -188,6 +209,7 @@ HELP_ALIASES = {
     "внж": 5, "вид": 5, "жительство": 5, "5": 5,
     "рег": 6, "регулятор": 6, "регуляторы": 6, "права": 6, "доступ": 6, "6": 6,
     "настройки": 7, "настройка": 7, "конфиг": 7, "сет": 7, "7": 7,
+    "партии": 8, "партия": 8, "парт": 8, "party": 8, "parties": 8, "8": 8,
 }
 
 
@@ -758,6 +780,7 @@ class Gov(commands.Cog):
         commission = self.eco.setting(gid, "биржа.комиссия")
         days = self.eco.setting(gid, "биржа.сессия")
         limit = self.eco.setting(gid, "выдать.максимум")
+        party_fee = self.eco.setting(gid, "партия.пошлина")
         e = discord.Embed(
             title="⚙️ Настройки сервера", color=0x95A5A6,
             description=(
@@ -771,7 +794,9 @@ class Gov(commands.Cog):
                 f"⏱ Кулдаун кражи: **{fmt_wait(cooldown) if cooldown else 'нет'}**\n"
                 f"🛂 ВНЖ: **{fmt(price)}**\n"
                 f"📊 Биржа: комиссия **{commission:g}%**, сессия **{days} дн.**\n"
-                f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n\n"
+                f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n"
+                f"🎉 Партии: пошлина "
+                f"**{settings.format_value('партия.пошлина', party_fee)}**\n\n"
                 "`!настройки список` — все значения\n"
                 "`!настройки доступ` — доступ команд\n"
                 "`!настройки кулдауны` — кулдауны\n"
@@ -1088,7 +1113,7 @@ class Gov(commands.Cog):
         if not can_use(self.eco, ctx.author, "цб"):
             return await ctx.send(embed=to_embed(err(
                 "⛔ Нет доступа к госбюджету.")))
-        resp = self.eco.handle("!цб " + args)
+        resp = self.eco.handle("!цб " + args, admin=ctx.author.id)
         await ctx.send(embed=to_embed(resp), view=ActionView(self.eco, resp) if resp["buttons"] else None)
 
     @commands.command(name="арест")
@@ -1473,6 +1498,408 @@ class Gov(commands.Cog):
         e = discord.Embed(title="🛂 ВНЖ", color=0xF1C40F, description=desc)
         e.set_footer(text="Вид на жительство")
         await ctx.send(embed=e)
+
+    # ---------- партии ----------
+    @staticmethod
+    def _party_mention(uid) -> str:
+        return f"<@{uid}>" if uid else "—"
+
+    def party_card_embed(self, party, guild=None, note: str = "") -> discord.Embed:
+        members = [str(uid) for uid in party.get("members", [])]
+        owner = str(party.get("owner") or "")
+        opened = bool(party.get("open", True))
+        fee = num(party.get("fee"))
+        lines = []
+        if note:
+            lines += [note, ""]
+        if party.get("desc"):
+            lines += [str(party["desc"]), ""]
+        else:
+            lines += ["_Описание не задано._", ""]
+        lines += [
+            f"**ID:** `{party.get('id')}`",
+            f"**Владелец:** {self._party_mention(owner)}",
+            f"**Участников:** {len(members)}",
+            f"**Приём:** {'открыт' if opened else 'закрыт'}",
+            f"**Создана:** {ru_date(party.get('created'))}",
+            f"**Пошлина:** {'бесплатно' if not fee else fmt(fee)}",
+        ]
+        if members:
+            shown = members[:30]
+            line = "**Состав:** " + ", ".join(
+                self._party_mention(uid) for uid in shown)
+            if len(members) > len(shown):
+                line += f" и ещё **{len(members) - len(shown)}**"
+            lines += ["", line]
+        e = discord.Embed(title=f"🎉 {party.get('name', 'Партия')}",
+                          color=0x9B59B6, description="\n".join(lines))
+        e.set_footer(text="Партии · справка: !партия помощь")
+        return e
+
+    def party_list_embed(self, guild, page: int = 0) -> discord.Embed:
+        gid = guild.id if guild else 0
+        parties = self.eco.party_list(gid)
+        per_page = 12
+        pages = max(1, (len(parties) + per_page - 1) // per_page)
+        page = max(0, min(int(page), pages - 1))
+        chunk = parties[page * per_page:(page + 1) * per_page]
+        lines = []
+        for party in chunk:
+            owner = str(party.get("owner") or "")
+            opened = "🔓" if party.get("open", True) else "🔒"
+            lines.append(
+                f"{opened} **#{party.get('id')} · {party.get('name')}**\n"
+                f"👑 {self._party_mention(owner)} · "
+                f"👥 {len(party.get('members', []))}")
+        if not lines:
+            lines = ["Пока нет ни одной партии.",
+                     "Создать: `!партия создать <название>`."]
+        e = discord.Embed(
+            title=f"🎉 Партии · {guild.name if guild else 'сервер'}",
+            color=0x9B59B6, description="\n".join(lines))
+        footer = f"Всего: {len(parties)} · страница {page + 1}/{pages}"
+        if pages > 1:
+            footer += " · листать: !партия <страница>"
+        e.set_footer(text=footer)
+        return e
+
+    def party_members_embed(self, party, guild=None) -> discord.Embed:
+        members = [str(uid) for uid in party.get("members", [])]
+        owner = str(party.get("owner") or "")
+        lines = []
+        for index, uid in enumerate(members[:50], 1):
+            name = ""
+            member = None
+            if guild is not None and uid.isdigit():
+                member = guild.get_member(int(uid))
+            if member is not None:
+                name = f" · {member.display_name}"
+            crown = " 👑" if uid == owner else ""
+            lines.append(f"{index}. {self._party_mention(uid)}{name}{crown}")
+        if len(members) > 50:
+            lines.append(f"… и ещё **{len(members) - 50}**")
+        if not lines:
+            lines = ["В партии пока нет участников."]
+        e = discord.Embed(
+            title=f"👥 {party.get('name', 'Партия')} · состав",
+            color=0x9B59B6, description="\n".join(lines))
+        e.set_footer(text=f"ID {party.get('id')} · всего {len(members)}")
+        return e
+
+    def party_help_embed(self) -> discord.Embed:
+        e = discord.Embed(
+            title="🎉 Партии · помощь", color=0x9B59B6,
+            description=(
+                "**Для всех**\n"
+                "`!партия` — список партий (формируется автоматически)\n"
+                "`!партия инфо <ID|название>` — карточка\n"
+                "`!партия создать <название>` — создать партию\n"
+                "`!партия вступить <ID|название>` — вступить\n"
+                "`!партия выйти` — выйти из партии\n"
+                "`!партия участники [ID|название]` — состав\n\n"
+                "**Владелец партии**\n"
+                "`!партия название <новое>`\n"
+                "`!партия описание <текст|->`\n"
+                "`!партия открыть` / `!партия закрыть` — приём участников\n"
+                "`!партия добавить @человек` / `!партия исключить @человек`\n"
+                "`!партия передать @человек` / `!партия удалить`\n\n"
+                "**Регуляторы**\n"
+                "`!партия управление <ID> инфо|название|описание|открыть|"
+                "закрыть|добавить|исключить|передать|удалить`\n\n"
+                "Пошлина за создание: `!настройки партия.пошлина <сумма>`.\n"
+                "По умолчанию создание бесплатное."))
+        e.set_footer(text="Список партий строится из данных сервера")
+        return e
+
+    async def party_target(self, ctx, text):
+        mentions = getattr(ctx.message, "mentions", None) or []
+        if mentions:
+            return mentions[0]
+        words = [w for w in str(text or "").split() if not w.startswith("<@")]
+        if words and words[0].isdigit():
+            return await get_member(ctx.guild, int(words[0]))
+        return None
+
+    def owned_party(self, gid, uid):
+        party = self.eco.party_of(gid, uid)
+        if not party:
+            return None, "Ты не состоишь в партии."
+        if str(party.get("owner") or "") != str(uid):
+            return None, "Только владелец партии может это сделать."
+        return party, ""
+
+    @commands.command(name="партия", aliases=["партии", "парт", "party", "parties"])
+    async def party(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if not sub or sub in ("список", "list", "стр"):
+            page = int(rest) - 1 if rest.isdigit() else 0
+            return await ctx.send(embed=self.party_list_embed(ctx.guild, page))
+        if sub.isdigit():
+            return await ctx.send(embed=self.party_list_embed(
+                ctx.guild, int(sub) - 1))
+        if sub in ("помощь", "help", "h"):
+            return await ctx.send(embed=self.party_help_embed())
+
+        if sub in ("инфо", "info", "карточка"):
+            ref = rest
+            if not ref:
+                own = self.eco.party_of(gid, ctx.author.id)
+                ref = own.get("id", "") if own else ""
+            party = self.eco.party_by_ref(gid, ref)
+            if not party:
+                return await ctx.send(embed=to_embed(err(
+                    "Партия не найдена. Укажи ID или точное название.")))
+            return await ctx.send(embed=self.party_card_embed(party, ctx.guild))
+
+        if sub in ("создать", "create", "новая"):
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия создать <название>`")))
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Создание партии недоступно.")))
+            try:
+                party = self.eco.create_party(gid, ctx.author.id, rest)
+            except InsufficientFunds as e:
+                fee = self.eco.setting(gid, "партия.пошлина")
+                return await ctx.send(embed=to_embed(err(
+                    f"❌ Не хватает на пошлину: нужно **{fmt(fee)}**, "
+                    f"у тебя **{fmt(e.available)}**.")))
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, "✅ Партия создана."))
+
+        if sub in ("вступить", "join", "войти"):
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия вступить <ID|название>`")))
+            try:
+                party = self.eco.join_party(gid, ctx.author.id, rest)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, "✅ Ты вступил в партию."))
+
+        if sub in ("выйти", "leave", "покинуть"):
+            try:
+                party = self.eco.leave_party(gid, ctx.author.id)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, "✅ Ты вышел из партии."))
+
+        if sub in ("участники", "состав", "members"):
+            if rest:
+                party = self.eco.party_by_ref(gid, rest)
+            else:
+                party = self.eco.party_of(gid, ctx.author.id)
+            if not party:
+                return await ctx.send(embed=to_embed(err(
+                    "Партия не найдена. Укажи ID или точное название.")))
+            return await ctx.send(embed=self.party_members_embed(
+                party, ctx.guild))
+
+        if sub in ("название", "переименовать", "name"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия название <новое название>`")))
+            try:
+                party = self.eco.rename_party(gid, party["id"], rest)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, "✅ Название изменено."))
+
+        if sub in ("описание", "desc", "description"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия описание <текст>`\n"
+                    "Очистить описание: `!партия описание -`")))
+            try:
+                party = self.eco.set_party_desc(
+                    gid, party["id"], "" if rest == "-" else rest)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, "✅ Описание изменено."))
+
+        if sub in ("открыть", "open", "закрыть", "close"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            opened = sub in ("открыть", "open")
+            try:
+                party = self.eco.set_party_open(gid, party["id"], opened)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            note = "✅ Приём открыт." if opened else "🔒 Приём закрыт."
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, note))
+
+        if sub in ("добавить", "add", "принять"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            target = await self.party_target(ctx, rest)
+            if target is None:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия добавить @человек`")))
+            if getattr(target, "bot", False):
+                return await ctx.send(embed=to_embed(err(
+                    "Ботов в партию не принимаем.")))
+            try:
+                party = self.eco.add_party_member(gid, party["id"], target.id)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, f"✅ <@{target.id}> добавлен в партию."))
+
+        if sub in ("исключить", "kick", "убрать"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            target = await self.party_target(ctx, rest)
+            if target is None:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия исключить @человек`")))
+            try:
+                party = self.eco.kick_party_member(
+                    gid, party["id"], target.id)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, f"✅ <@{target.id}> исключён из партии."))
+
+        if sub in ("передать", "transfer"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            target = await self.party_target(ctx, rest)
+            if target is None:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!партия передать @человек`")))
+            if getattr(target, "bot", False):
+                return await ctx.send(embed=to_embed(err(
+                    "Партию нельзя передать боту.")))
+            if target.id == ctx.author.id:
+                return await ctx.send(embed=to_embed(err(
+                    "Ты уже владелец партии.")))
+            try:
+                party = self.eco.transfer_party(gid, party["id"], target.id)
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, f"✅ Партия передана <@{target.id}>."))
+
+        if sub in ("удалить", "delete", "распустить"):
+            party, error = self.owned_party(gid, ctx.author.id)
+            if error:
+                return await ctx.send(embed=to_embed(err(error)))
+            try:
+                removed = self.eco.delete_party(gid, party["id"])
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="❌ Партия удалена", color=0xE74C3C,
+                description=(f"«{removed.get('name')}» · ID "
+                             f"`{removed.get('id')}`\nПошлина не возвращается."))
+            return await ctx.send(embed=e)
+
+        if sub in ("управление", "админ", "admin", "manage"):
+            if not can_use(self.eco, ctx.author, "партия.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению партиями.")))
+            if not rest:
+                return await ctx.send(embed=self.party_help_embed())
+            tokens = rest.split(maxsplit=2)
+            ref = tokens[0]
+            action = tokens[1].lower() if len(tokens) > 1 else "инфо"
+            arg = tokens[2].strip() if len(tokens) > 2 else ""
+            party = self.eco.party_by_ref(gid, ref)
+            if not party:
+                return await ctx.send(embed=to_embed(err(
+                    "Партия не найдена. Укажи ID или точное название.")))
+
+            if action in ("инфо", "info", "карточка"):
+                return await ctx.send(embed=self.party_card_embed(
+                    party, ctx.guild))
+
+            try:
+                if action in ("название", "переименовать", "name"):
+                    if not arg:
+                        return await ctx.send(embed=to_embed(err(
+                            "Использование: `!партия управление <ID> "
+                            "название <новое>`")))
+                    party = self.eco.rename_party(gid, party["id"], arg)
+                    note = "✅ Название изменено."
+                elif action in ("описание", "desc", "description"):
+                    if not arg:
+                        return await ctx.send(embed=to_embed(err(
+                            "Использование: `!партия управление <ID> "
+                            "описание <текст|->`")))
+                    party = self.eco.set_party_desc(
+                        gid, party["id"], "" if arg == "-" else arg)
+                    note = "✅ Описание изменено."
+                elif action in ("открыть", "open", "закрыть", "close"):
+                    opened = action in ("открыть", "open")
+                    party = self.eco.set_party_open(
+                        gid, party["id"], opened)
+                    note = "✅ Приём открыт." if opened else "🔒 Приём закрыт."
+                elif action in ("добавить", "add", "принять"):
+                    target = await self.party_target(ctx, arg)
+                    if target is None:
+                        return await ctx.send(embed=to_embed(err(
+                            "Использование: `!партия управление <ID> "
+                            "добавить @человек`")))
+                    party = self.eco.add_party_member(
+                        gid, party["id"], target.id)
+                    note = f"✅ <@{target.id}> добавлен в партию."
+                elif action in ("исключить", "kick", "убрать"):
+                    target = await self.party_target(ctx, arg)
+                    if target is None:
+                        return await ctx.send(embed=to_embed(err(
+                            "Использование: `!партия управление <ID> "
+                            "исключить @человек`")))
+                    party = self.eco.kick_party_member(
+                        gid, party["id"], target.id)
+                    note = f"✅ <@{target.id}> исключён из партии."
+                elif action in ("передать", "transfer"):
+                    target = await self.party_target(ctx, arg)
+                    if target is None:
+                        return await ctx.send(embed=to_embed(err(
+                            "Использование: `!партия управление <ID> "
+                            "передать @человек`")))
+                    party = self.eco.transfer_party(
+                        gid, party["id"], target.id)
+                    note = f"✅ Партия передана <@{target.id}>."
+                elif action in ("удалить", "delete", "распустить"):
+                    removed = self.eco.delete_party(gid, party["id"])
+                    return await ctx.send(embed=discord.Embed(
+                        title="❌ Партия удалена", color=0xE74C3C,
+                        description=(f"«{removed.get('name')}» · ID "
+                                     f"`{removed.get('id')}`\n"
+                                     f"Удалил: <@{ctx.author.id}>")))
+                else:
+                    return await ctx.send(embed=to_embed(err(
+                        "Неизвестное действие. Справка: `!партия помощь`.")))
+            except (PartyError, WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=self.party_card_embed(
+                party, ctx.guild, note))
+
+        return await ctx.send(embed=to_embed(err(
+            "Неизвестная подкоманда. Справка: `!партия помощь`.")))
 
     @commands.command(name="украсть", aliases=["ограбить", "воровство"])
     async def steal(self, ctx, *, args: str = ""):

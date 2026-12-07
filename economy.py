@@ -37,7 +37,7 @@ PPL = {
 RESIDENCE_PRICE = 50_000
 RP_KEYS = {
     "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
-    "sync": "sync", "gdp": "rp_gdp", "m2": "rp_m2", "priv": "rp_priv",
+    "sync": "sync", "gdp": "rp_gdp", "money": "rp_m2", "priv": "rp_priv",
     "rgov": "rp_gov", "spend": "rp_spend", "co": "rp_co",
     "sec1": "sec_h", "sec2": "sec_e", "sec3": "sec_i", "sec4": "sec_ind",
     "sec5": "sec_c", "sec6": "sec_soc",
@@ -124,6 +124,10 @@ class ResidenceError(WalletError):
     """Ошибка ВНЖ."""
 
 
+class PartyError(WalletError):
+    """Ошибка партии."""
+
+
 def parse_amount(text):
     """'все' -> None, иначе сумма целым числом. Бросает ValueError."""
     t = str(text).strip().lower().replace(" ", "").replace(",", ".")
@@ -148,6 +152,7 @@ class Economy:
                   "residence": {"price": RESIDENCE_PRICE, "permits": {}},
                   "regulation": {"guilds": {}}, "grants": [],
                   "settings": {"guilds": {}}, "command_cooldowns": {},
+                  "parties": {"guilds": {}, "log": []}, "emissions": [],
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
@@ -155,7 +160,8 @@ class Economy:
                 self.d[k].update(raw.get(k, {}))
             for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
                       "portfolios", "licenses", "market", "theft", "residence",
-                      "regulation", "grants", "settings", "command_cooldowns"):
+                      "regulation", "grants", "settings", "command_cooldowns",
+                      "parties", "emissions"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -534,6 +540,280 @@ class Economy:
             raise ResidenceError("У этого человека нет ВНЖ.")
         self.save()
         return permit
+
+    # ---------- партии ----------
+    def _party_guilds(self):
+        st = self.d.setdefault("parties", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["parties"] = st
+        if not isinstance(st.get("guilds"), dict):
+            st["guilds"] = {}
+        return st["guilds"]
+
+    def _party_state(self, guild_id):
+        guilds = self._party_guilds()
+        gid = str(guild_id or 0)
+        raw = guilds.get(gid)
+        if not isinstance(raw, dict):
+            raw = {}
+            guilds[gid] = raw
+        if not isinstance(raw.get("list"), dict):
+            raw["list"] = {}
+        try:
+            next_id = int(raw.get("next_id") or 1)
+        except (TypeError, ValueError):
+            next_id = 1
+        raw["next_id"] = max(1, next_id)
+        for party in raw["list"].values():
+            if not isinstance(party, dict):
+                continue
+            members = party.get("members")
+            if not isinstance(members, list):
+                members = []
+            party["members"] = [str(uid) for uid in members if str(uid)]
+            owner = str(party.get("owner") or "")
+            if owner and owner not in party["members"]:
+                party["members"].insert(0, owner)
+        return raw
+
+    @staticmethod
+    def _party_name(name):
+        name = " ".join(str(name or "").split())
+        if len(name) < 2:
+            raise PartyError("Название партии — минимум 2 символа.")
+        if len(name) > 32:
+            raise PartyError("Название партии — максимум 32 символа.")
+        if any(ch in name for ch in "`\n\r\t"):
+            raise PartyError("В названии есть запрещённые символы.")
+        return name
+
+    def party_list(self, guild_id):
+        parties = [p for p in self._party_state(guild_id)["list"].values()
+                   if isinstance(p, dict)]
+        return sorted(parties, key=lambda p: (
+            -len(p.get("members", [])),
+            str(p.get("name", "")).casefold()))
+
+    def party_by_ref(self, guild_id, ref):
+        ref = str(ref or "").strip().lstrip("#")
+        if not ref:
+            return None
+        parties = self._party_state(guild_id)["list"]
+        if ref in parties and isinstance(parties[ref], dict):
+            return parties[ref]
+        low = ref.casefold().replace("ё", "е")
+        for party in parties.values():
+            if not isinstance(party, dict):
+                continue
+            if str(party.get("name", "")).casefold().replace("ё", "е") == low:
+                return party
+        return None
+
+    def party_of(self, guild_id, uid):
+        uid = str(uid)
+        for party in self._party_state(guild_id)["list"].values():
+            if isinstance(party, dict) and uid in party.get("members", []):
+                return party
+        return None
+
+    def _party_log(self, guild_id, action, actor, party, amount=0):
+        st = self.d.setdefault("parties", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["parties"] = st
+        log = st.setdefault("log", [])
+        if not isinstance(log, list):
+            log = []
+            st["log"] = log
+        log.append({
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "guild": str(guild_id or 0), "action": str(action),
+            "actor": str(actor or ""), "party": str(party.get("id", "")),
+            "name": str(party.get("name", "")), "amount": round(num(amount)),
+        })
+        del log[:-500]
+
+    def create_party(self, guild_id, uid, name):
+        uid = str(uid)
+        if self.party_of(guild_id, uid):
+            raise PartyError("Ты уже в партии. Сначала выйди из неё.")
+        name = self._party_name(name)
+        state = self._party_state(guild_id)
+        low = name.casefold().replace("ё", "е")
+        for party in state["list"].values():
+            if not isinstance(party, dict):
+                continue
+            if str(party.get("name", "")).casefold().replace("ё", "е") == low:
+                raise PartyError("Партия с таким названием уже существует.")
+        fee = int(self.setting(guild_id, "партия.пошлина"))
+        acc = self.get_account(uid)
+        available = num(acc["cash"]) + num(acc["bank"])
+        if fee > 0 and available < fee:
+            raise InsufficientFunds(available)
+        if fee > 0:
+            take_cash = min(num(acc["cash"]), fee)
+            acc["cash"] = num(acc["cash"]) - take_cash
+            acc["bank"] = num(acc["bank"]) - (fee - take_cash)
+            self._credit_gov(fee)
+        party_id = str(state["next_id"])
+        state["next_id"] += 1
+        party = {
+            "id": party_id, "name": name, "owner": uid, "desc": "",
+            "open": True, "created": datetime.now(timezone.utc).date().isoformat(),
+            "members": [uid], "fee": fee,
+        }
+        state["list"][party_id] = party
+        self._party_log(guild_id, "create", uid, party, fee)
+        self.save()
+        if fee > 0:
+            self.refresh_people()
+        return party
+
+    def join_party(self, guild_id, uid, ref):
+        uid = str(uid)
+        if self.party_of(guild_id, uid):
+            raise PartyError("Ты уже в партии. Сначала выйди из неё.")
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        if not bool(party.get("open", True)):
+            raise PartyError("Партия закрыта для вступления.")
+        party["members"].append(uid)
+        self._party_log(guild_id, "join", uid, party)
+        self.save()
+        return party
+
+    def leave_party(self, guild_id, uid):
+        uid = str(uid)
+        party = self.party_of(guild_id, uid)
+        if not party:
+            raise PartyError("Ты не состоишь в партии.")
+        if str(party.get("owner")) == uid:
+            raise PartyError("Владелец не может выйти. Передай партию или удали её.")
+        party["members"].remove(uid)
+        self._party_log(guild_id, "leave", uid, party)
+        self.save()
+        return party
+
+    def rename_party(self, guild_id, ref, name):
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        name = self._party_name(name)
+        low = name.casefold().replace("ё", "е")
+        for other in self._party_state(guild_id)["list"].values():
+            if not isinstance(other, dict) or other is party:
+                continue
+            if str(other.get("name", "")).casefold().replace("ё", "е") == low:
+                raise PartyError("Партия с таким названием уже существует.")
+        party["name"] = name
+        self._party_log(guild_id, "rename", "", party)
+        self.save()
+        return party
+
+    def set_party_desc(self, guild_id, ref, desc):
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        desc = str(desc or "").strip()
+        if len(desc) > 500:
+            raise PartyError("Описание — максимум 500 символов.")
+        party["desc"] = desc
+        self._party_log(guild_id, "desc", "", party)
+        self.save()
+        return party
+
+    def set_party_open(self, guild_id, ref, open_state):
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        party["open"] = bool(open_state)
+        self._party_log(guild_id, "open" if open_state else "close", "", party)
+        self.save()
+        return party
+
+    def add_party_member(self, guild_id, ref, uid):
+        uid = str(uid)
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        if uid in party["members"]:
+            raise PartyError("Этот человек уже в партии.")
+        current = self.party_of(guild_id, uid)
+        if current:
+            raise PartyError(f"Он уже в партии «{current.get('name')}».")
+        party["members"].append(uid)
+        self._party_log(guild_id, "add", uid, party)
+        self.save()
+        return party
+
+    def kick_party_member(self, guild_id, ref, uid):
+        uid = str(uid)
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        if str(party.get("owner")) == uid:
+            raise PartyError("Владельца исключить нельзя.")
+        if uid not in party["members"]:
+            raise PartyError("Этот человек не в партии.")
+        party["members"].remove(uid)
+        self._party_log(guild_id, "kick", uid, party)
+        self.save()
+        return party
+
+    def transfer_party(self, guild_id, ref, uid):
+        uid = str(uid)
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        current = self.party_of(guild_id, uid)
+        if current and current is not party:
+            raise PartyError(f"Он уже в партии «{current.get('name')}».")
+        if uid not in party["members"]:
+            party["members"].append(uid)
+        party["owner"] = uid
+        self._party_log(guild_id, "transfer", uid, party)
+        self.save()
+        return party
+
+    def delete_party(self, guild_id, ref):
+        party = self.party_by_ref(guild_id, ref)
+        if not party:
+            raise PartyError("Партия не найдена.")
+        self._party_state(guild_id)["list"].pop(str(party.get("id")), None)
+        self._party_log(guild_id, "delete", "", party)
+        self.save()
+        return party
+
+    # ---------- казна и эмиссия ----------
+    def add_treasury(self, amount, admin=None, reason="emission"):
+        amt = round(num(amount))
+        if amt == 0:
+            raise ValueError("Сумма должна быть не равна нулю.")
+        current = num(self.d["cfg"].get("gov"))
+        if current + amt < 0:
+            raise ValueError(f"В казне только {fmt(current)}.")
+        self._credit_gov(amt)
+        new = num(self.d["cfg"].get("gov"))
+        log = self.d.setdefault("emissions", [])
+        if not isinstance(log, list):
+            log = []
+            self.d["emissions"] = log
+        log.append({
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "admin": str(admin or ""), "amount": amt, "gov": new,
+            "reason": str(reason or "emission"),
+        })
+        del log[:-500]
+        self.save()
+        return {"amount": amt, "gov": new, "prev": current}
+
+    def emission_history(self, limit=5):
+        log = self.d.get("emissions", [])
+        if not isinstance(log, list):
+            return []
+        return [e for e in log[-max(1, int(limit)):] if isinstance(e, dict)]
 
     # ---------- регуляторы ----------
     def _regulation_state(self):
@@ -936,26 +1216,37 @@ class Economy:
         rp_old = RP_POP - RP_WORK - rp_child - rp_mid
         rp_wf = RP_WORK + rp_mid
         rp_dep_r = (rp_child + rp_old) / rp_wf * 100 if rp_wf > 0 else 0.0
+        avg_salary = gdp / pop if pop > 0 else 0.0
+        avg_salary_usd = avg_salary / c["usd"] if c["usd"] > 0 else 0.0
+        rp_salary = rp_gdp / rp_wf if rp_wf > 0 else 0.0
+        rp_salary_usd = rp_salary / c["usd"] if c["usd"] > 0 else 0.0
+        money_pc = M2 / pop if pop > 0 else 0.0
+        rp_money_pc = rp_m2 / RP_POP if RP_POP > 0 else 0.0
         m = dict(c)
+        m.pop("rp_m2", None)
         m.update(co)
         m.update(p)
         m.update({
-            "pop": pop, "priv": priv, "sec_tot": sec, "M0": M0, "M1": M1, "M2": M2,
-            "circ": circ, "infl": infl, "gdp": gdp, "gdp_real": gdp_real, "defl": defl,
-            "gdp_pc": gdp_pc, "avg_price": avg_price, "basket": basket, "ppp": ppp,
+            "pop": pop, "priv": priv, "sec_tot": sec, "money": M2,
+            "money_pc": money_pc, "circ": circ, "infl": infl, "gdp": gdp,
+            "gdp_real": gdp_real, "defl": defl, "gdp_pc": gdp_pc,
+            "avg_price": avg_price, "basket": basket, "ppp": ppp,
             "gdp_ppp": gdp_ppp, "ppp_dev": ppp_dev, "real_ex": real_ex,
             "real_rate": real_rate, "veloc": veloc, "gov_sh": gov_sh,
             "priv_sh": priv_sh, "circ_sh": circ_sh, "avg_w": avg_w, "mx_sh": mx_sh,
-            "bank_pc": bank_pc, "scale": scale, "rp_gdp": rp_gdp, "rp_m2": rp_m2,
+            "bank_pc": bank_pc, "scale": scale, "rp_gdp": rp_gdp,
+            "rp_money": rp_m2, "rp_money_pc": rp_money_pc,
             "rp_priv": rp_priv, "rp_gov": rp_gov, "rp_spend": rp_spend,
             "rp_gdp_real": rp_gdp_real, "rp_tax": rp_tax, "rp_bal": rp_bal,
             "rp_def": rp_def, "rp_sur": rp_sur, "rp_def_gdp": rp_def_gdp,
-            "rp_vel": rp_vel, "rp_m2_pc": rp_m2_pc, "tax_pot": tax_pot,
+            "rp_vel": rp_vel, "tax_pot": tax_pot,
             "spend": spend, "balance": balance, "deficit": deficit,
             "surplus": surplus, "spend_gdp": spend_gdp, "tax_gdp": tax_gdp,
             "def_gdp": def_gdp, "esi": esi, "cri": cri, "max_cr": max_cr,
             "rp_child": rp_child, "rp_old": rp_old, "rp_wf": rp_wf,
-            "rp_dep_r": rp_dep_r,
+            "rp_dep_r": rp_dep_r, "avg_salary": avg_salary,
+            "avg_salary_usd": avg_salary_usd, "rp_salary": rp_salary,
+            "rp_salary_usd": rp_salary_usd,
             "sync_txt": f"авто ×{n1(scale)}" if int(c["sync"]) == 1 else "снапшот",
             "infl_em": "🔴" if infl > 15 else ("🟡" if infl > 5 else "🟢"),
         })
@@ -974,8 +1265,8 @@ class Economy:
                 {"id": f"gov_page_{nxt}", "label": "▶", "style": "PRIMARY"}]
         if page == 0:
             return self.msg("🏛 Госбюджет",
-                f"M2 **{fmt(m['M2'])}** · ВВП **{fmt(m['gdp'])}**\n"
-                f"РП: M2 {fmt(m['rp_m2'])} · ВВП {fmt(m['rp_gdp'])}\n"
+                f"Деньги в экономике **{fmt(m['money'])}** · ВВП **{fmt(m['gdp'])}**\n"
+                f"РП: деньги {fmt(m['rp_money'])} · ВВП {fmt(m['rp_gdp'])}\n"
                 f"Инфляция **{n2(m['infl'])}%** {m['infl_em']} · курс {n1(m['usd'])} · налог {n0(m['tax'])}%\n"
                 f"Связь: {m['sync_txt']}\n\n"
                 "1 деньги · 2 ВВП · 3 цены · 4 люди · 5 компании · 6 бюджет · 7 индексы\n"
@@ -983,13 +1274,13 @@ class Economy:
                 "3498db", "Госбюджет · 1 стата", btns)
         if page == 1:
             return self.msg("💰 Деньги",
-                f"M0 {fmt(m['M0'])} · M1 {fmt(m['M1'])}\n"
-                f"M2 **{fmt(m['M2'])}** · в обороте {fmt(m['circ'])} ({n1(m['circ_sh'])}%)\n"
+                f"Деньги в экономике **{fmt(m['money'])}** · в обороте {fmt(m['circ'])} ({n1(m['circ_sh'])}%)\n"
                 f"Казна {fmt(m['gov'])} ({n1(m['gov_sh'])}%) · нал {fmt(m['cash'])} · банк {fmt(m['bank'])}\n"
                 f"Приват {fmt(m['priv'])} ({n1(m['priv_sh'])}%) · арест {fmt(m['reserve'])}\n"
                 f"Капитал {fmt(m['capital'])} · отрасли {fmt(m['sec_tot'])}\n"
-                f"РП: M2 {fmt(m['rp_m2'])} · на душу {fmt(m['rp_m2_pc'])}\n"
-                f"Леджер: {n0(m['led_c'])} / {fmt(m['led_v'])}",
+                f"РП: деньги {fmt(m['rp_money'])} · на душу {fmt(m['rp_money_pc'])}\n"
+                f"Леджер: {n0(m['led_c'])} / {fmt(m['led_v'])}\n"
+                "Эмиссия: `!цб казна +<сумма>` · изъять: `!цб казна -<сумма>`",
                 "2ecc71", "Госбюджет · 1/7", btns)
         if page == 2:
             return self.msg("🏭 ВВП",
@@ -997,7 +1288,7 @@ class Economy:
                 f"Дефлятор {n2(m['defl'])} · на душу {fmt(m['gdp_pc'])}\n"
                 f"РП: {fmt(m['rp_gdp'])} · реал. {fmt(m['rp_gdp_real'])}\n"
                 f"На душу РП {fmt(m['rp_gdp'] / RP_POP)} · ППС {n0(m['gdp_ppp'])} USD\n"
-                f"Скорость DS {n2(m['veloc'])} · РП {n2(m['rp_vel'])}",
+                f"Скорость денег DS {n2(m['veloc'])} · РП {n2(m['rp_vel'])}",
                 "f1c40f", "Госбюджет · 2/7", btns)
         if page == 3:
             return self.msg("📊 Цены и курс",
@@ -1033,7 +1324,9 @@ class Economy:
                 f"Баланс {fmt(m['balance'])} · дефицит {fmt(m['deficit'])} ({n1(m['def_gdp'])}%)\n"
                 f"РП: налог {fmt(m['rp_tax'])} · расходы {fmt(m['rp_spend'])}\n"
                 f"Баланс {fmt(m['rp_bal'])} · деф. {fmt(m['rp_def'])} ({n1(m['rp_def_gdp'])}%)\n"
-                f"Казна DS {fmt(m['gov'])} · РП {fmt(m['rp_gov'])}",
+                f"Казна DS {fmt(m['gov'])} · РП {fmt(m['rp_gov'])}\n"
+                f"Ср. зарплата DS: **{fmt(m['avg_salary'])}** · **${n2(m['avg_salary_usd'])}**\n"
+                f"РП: **{fmt(m['rp_salary'])}** · **${n2(m['rp_salary_usd'])}**",
                 "c0392b", "Госбюджет · 6/7", btns)
         return self.msg("📈 Индексы",
             f"Экономика **{n1(m['esi'])}/100** · кредит **{n1(m['cri'])}/100**\n"
@@ -1043,8 +1336,27 @@ class Economy:
             f"Откл. ППС {n2(m['ppp_dev'])}% · связь {m['sync_txt']}",
             "1abc9c", "Госбюджет · 7/7", btns)
 
+    def treasury_card(self):
+        gov = num(self.d["cfg"].get("gov"))
+        lines = [
+            f"Сейчас в казне: **{fmt(gov)}**",
+            "",
+            "Пополнить (эмиссия): `!цб казна +100000`",
+            "Изъять: `!цб казна -50000`",
+            "Те же операции: `!цб эмиссия 100000` · `!цб эмиссия -50000`",
+        ]
+        history = self.emission_history(5)
+        if history:
+            lines += ["", "**Последние операции**"]
+            for entry in reversed(history):
+                amount = num(entry.get("amount"))
+                sign = "+" if amount > 0 else "−"
+                when = str(entry.get("ts", ""))[5:16].replace("T", " ")
+                lines.append(f"{sign}{fmt(abs(amount))} · казна {fmt(entry.get('gov'))} · {when}")
+        return self.msg("💰 Казна", "\n".join(lines), "2ecc71")
+
     # ---------- роутер ----------
-    def handle(self, text="", component_id=None):
+    def handle(self, text="", component_id=None, admin=None):
         args = text.split()
         if args and args[0].startswith("!"):
             args = args[1:]
@@ -1081,8 +1393,43 @@ class Economy:
                 attr, val = self.set_rp(a2, a3)
             except KeyError:
                 return self.msg("!цб рп", "`!цб рп <ключ> <значение>`\n"
-                    "ключи: `gov tax cb usd base sync gdp m2 priv rgov spend co sec1…sec6`", "e74c3c")
+                    "ключи: `gov tax cb usd base sync gdp money priv rgov spend co sec1…sec6`", "e74c3c")
             return self.msg("Записано", f"`{a2}` ({attr}) → **{n0(val)}**", "2ecc71")
+        if a1 in ("казна", "treasury", "эмиссия", "emission"):
+            tokens = args[1:]
+            if not tokens:
+                return self.treasury_card()
+            first = tokens[0].lower()
+            sign = 1
+            if first in ("добавить", "пополнить", "закинуть", "add", "+", "emit"):
+                if len(tokens) < 2:
+                    return self.msg("💰 Казна", "Укажи сумму: `!цб казна +100000`.", "e74c3c")
+                raw = tokens[1]
+            elif first in ("убрать", "изъять", "снять", "remove", "withdraw", "-"):
+                if len(tokens) < 2:
+                    return self.msg("💰 Казна", "Укажи сумму: `!цб казна -50000`.", "e74c3c")
+                raw = tokens[1]
+                sign = -1
+            else:
+                raw = tokens[0]
+            amount = num(raw)
+            if amount < 0:
+                sign = -1
+            if amount == 0:
+                return self.msg("💰 Казна", "Сумма должна быть не равна нулю.", "e74c3c")
+            try:
+                rec = self.add_treasury(abs(amount) * sign, admin=admin, reason=a1)
+            except ValueError as e:
+                return self.msg("💰 Казна", str(e), "e74c3c")
+            if rec["amount"] > 0:
+                title = "💰 Эмиссия"
+                desc = f"В казну добавлено **{fmt(rec['amount'])}**."
+                color = "2ecc71"
+            else:
+                title = "🔥 Изъятие из казны"
+                desc = f"Из казны убрано **{fmt(-rec['amount'])}**."
+                color = "e74c3c"
+            return self.msg(title, desc + f"\nКазна: **{fmt(rec['gov'])}**", color)
         if a1 == "миграция":
             n = self.migrate()
             return self.msg("Миграция", f"Перенесено полей: {n}.\n"
@@ -1106,7 +1453,7 @@ def main():
             print(r["footer"])
         return
     print("Госбюджет. Команды: !цб, !цб 1..7, !цб ко, !цб люди, "
-          "!цб рп key val, !цб миграция, !цб население N, exit")
+          "!цб рп key val, !цб казна +N|-N, !цб миграция, !цб население N, exit")
     while True:
         try:
             line = input("> ").strip()

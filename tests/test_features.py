@@ -9,8 +9,8 @@ from pathlib import Path
 import business
 import market
 import settings
-from economy import (AccountError, Economy, InsufficientFunds, ResidenceError,
-                     TheftCooldown, TheftError)
+from economy import (AccountError, Economy, InsufficientFunds, PartyError,
+                     ResidenceError, TheftCooldown, TheftError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -459,6 +459,111 @@ class SettingsTest(Base):
         self.assertEqual(market._fee(1000, 0), 0)
         self.assertEqual(market._fee(1000, 1), 10)
         self.assertEqual(market._fee(1000, 2.5), 25)
+
+
+class PartyTest(Base):
+    GID = "999888777"
+
+    def test_create_and_lookup(self):
+        party = self.eco.create_party(self.GID, UID, "Партия тестов")
+        self.assertEqual(party["id"], "1")
+        self.assertEqual(party["owner"], UID)
+        self.assertEqual(party["members"], [UID])
+        self.assertEqual(party["fee"], 0)
+        self.assertEqual(len(self.eco.party_list(self.GID)), 1)
+        self.assertIs(self.eco.party_by_ref(self.GID, "1"), party)
+        self.assertIs(self.eco.party_by_ref(self.GID, "партия тестов"), party)
+        self.assertIs(self.eco.party_of(self.GID, UID), party)
+        self.assertIsNone(self.eco.party_of(self.GID, OTHER))
+        self.assertEqual(self.eco.party_list("12345"), [])
+
+    def test_fee_goes_cash_then_bank_and_to_treasury(self):
+        self.eco.set_setting(self.GID, "партия.пошлина", 7000)
+        party = self.eco.create_party(self.GID, UID, "Платная")
+        acc = self.eco.get_account(UID)
+        self.assertEqual(acc["cash"], 0)
+        self.assertEqual(acc["bank"], 998000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 7000)
+        self.assertEqual(party["fee"], 7000)
+        with self.assertRaises(InsufficientFunds):
+            self.eco.create_party(self.GID, OTHER, "Бедная")
+        self.assertEqual(len(self.eco.party_list(self.GID)), 1)
+
+    def test_fee_defaults_to_free(self):
+        self.assertEqual(settings.format_value("партия.пошлина", 0),
+                         "бесплатно")
+        self.assertEqual(self.eco.setting(self.GID, "партия.пошлина"), 0)
+        self.assertEqual(
+            self.eco.set_setting(self.GID, "партия.пошлина", 1500), 1500)
+        self.assertEqual(
+            self.eco.setting(self.GID, "партия.пошлина"), 1500)
+
+    def test_membership_and_owner_management(self):
+        party = self.eco.create_party(self.GID, UID, "Старое имя")
+        self.eco.join_party(self.GID, OTHER, party["id"])
+        self.assertEqual(len(party["members"]), 2)
+        self.eco.leave_party(self.GID, OTHER)
+        self.assertNotIn(OTHER, party["members"])
+        self.eco.join_party(self.GID, OTHER, party["id"])
+
+        self.eco.rename_party(self.GID, party["id"], "Новое имя")
+        self.assertEqual(party["name"], "Новое имя")
+        self.eco.set_party_desc(self.GID, party["id"], "Описание партии")
+        self.assertEqual(party["desc"], "Описание партии")
+        self.eco.set_party_open(self.GID, party["id"], False)
+        self.assertFalse(party["open"])
+        self.eco.set_party_open(self.GID, party["id"], True)
+        self.assertTrue(party["open"])
+
+        self.eco.transfer_party(self.GID, party["id"], OTHER)
+        self.assertEqual(party["owner"], OTHER)
+        self.eco.kick_party_member(self.GID, party["id"], UID)
+        self.assertNotIn(UID, party["members"])
+
+        self.eco.delete_party(self.GID, party["id"])
+        self.assertEqual(self.eco.party_list(self.GID), [])
+
+    def test_party_rules(self):
+        party = self.eco.create_party(self.GID, UID, "Правила")
+        with self.assertRaises(PartyError):
+            self.eco.create_party(self.GID, UID, "Вторая")
+        with self.assertRaises(PartyError):
+            self.eco.create_party(self.GID, OTHER, "правила")
+        self.eco.set_party_open(self.GID, party["id"], False)
+        with self.assertRaises(PartyError):
+            self.eco.join_party(self.GID, OTHER, party["id"])
+        self.eco.set_party_open(self.GID, party["id"], True)
+        self.eco.join_party(self.GID, OTHER, party["id"])
+        with self.assertRaises(PartyError):
+            self.eco.join_party(self.GID, OTHER, party["id"])
+        with self.assertRaises(PartyError):
+            self.eco.leave_party(self.GID, UID)
+        with self.assertRaises(PartyError):
+            self.eco.kick_party_member(self.GID, party["id"], UID)
+        with self.assertRaises(PartyError):
+            self.eco.add_party_member(self.GID, party["id"], OTHER)
+
+    def test_parties_and_emissions_persist(self):
+        self.eco.create_party(self.GID, UID, "Постоянная")
+        self.eco.join_party(self.GID, OTHER, "1")
+        self.eco.add_treasury(12345, admin=UID)
+        reloaded = Economy(self.path)
+        party = reloaded.party_by_ref(self.GID, "1")
+        self.assertEqual(party["name"], "Постоянная")
+        self.assertIn(OTHER, party["members"])
+        self.assertEqual(reloaded.d["cfg"]["gov"], 12345)
+        self.assertEqual(reloaded.emission_history(1)[0]["amount"], 12345)
+
+    def test_logs_are_capped(self):
+        self.eco.d["emissions"] = [{"amount": 1} for _ in range(500)]
+        self.eco.add_treasury(10, admin=UID)
+        self.assertEqual(len(self.eco.d["emissions"]), 500)
+        self.assertEqual(self.eco.d["emissions"][-1]["amount"], 10)
+        self.eco.create_party(self.GID, UID, "Логи")
+        self.eco.d["parties"]["log"] = [{"action": "x"} for _ in range(500)]
+        self.eco.join_party(self.GID, OTHER, "1")
+        self.assertEqual(len(self.eco.d["parties"]["log"]), 500)
+        self.assertEqual(self.eco.d["parties"]["log"][-1]["action"], "join")
 
 
 class BusinessTest(Base):

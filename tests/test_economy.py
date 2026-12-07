@@ -75,6 +75,57 @@ class EconomyTest(unittest.TestCase):
         self.eco.d["companies"] = [{"price": None}]
         self.eco.refresh_companies()
 
+    def test_money_and_salary_metrics(self):
+        self.eco.refresh_companies()
+        self.eco.refresh_people()
+        m = self.eco.metrics()
+        self.assertNotIn("M0", m)
+        self.assertNotIn("M1", m)
+        self.assertNotIn("M2", m)
+        self.assertNotIn("rp_m2", m)
+        self.assertEqual(m["money"], m["cash"] + m["bank"] + m["gov"]
+                         + m["capital"] + m["sec_tot"])
+        self.assertAlmostEqual(m["avg_salary"], m["gdp"] / m["pop"])
+        self.assertAlmostEqual(m["avg_salary_usd"],
+                               m["avg_salary"] / m["usd"])
+        self.assertAlmostEqual(m["rp_salary"], m["rp_gdp"] / m["rp_wf"])
+        self.assertAlmostEqual(m["rp_salary_usd"],
+                               m["rp_salary"] / m["usd"])
+
+    def test_pages_hide_money_aggregates(self):
+        self.eco.refresh_companies()
+        self.eco.refresh_people()
+        for page in range(8):
+            text = self.eco.render(page)["description"]
+            self.assertNotIn("M0", text)
+            self.assertNotIn("M1", text)
+            self.assertNotIn("M2", text)
+        self.assertIn("Деньги в экономике",
+                      self.eco.render(0)["description"])
+        self.assertIn("Ср. зарплата", self.eco.render(6)["description"])
+
+    def test_treasury_emission_and_withdrawal(self):
+        rec = self.eco.add_treasury(100000, admin="admin")
+        self.assertEqual(rec["amount"], 100000)
+        self.assertEqual(rec["gov"], 100000)
+        rec = self.eco.add_treasury(-40000, admin="admin")
+        self.assertEqual(rec["gov"], 60000)
+        with self.assertRaises(ValueError):
+            self.eco.add_treasury(-100000, admin="admin")
+        with self.assertRaises(ValueError):
+            self.eco.add_treasury(0)
+        history = self.eco.emission_history(10)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["amount"], 100000)
+        self.assertEqual(history[1]["amount"], -40000)
+        self.assertIn("60 000", self.eco.treasury_card()["description"])
+        resp = self.eco.handle("!цб казна +5000", admin="admin")
+        self.assertIn("Эмиссия", resp["title"])
+        self.assertEqual(self.eco.d["cfg"]["gov"], 65000)
+        resp = self.eco.handle("!цб казна -5000", admin="admin")
+        self.assertIn("Изъятие", resp["title"])
+        self.assertEqual(self.eco.d["cfg"]["gov"], 60000)
+
 
 if __name__ == "__main__":
     unittest.main()
