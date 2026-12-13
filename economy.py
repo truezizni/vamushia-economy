@@ -20,10 +20,12 @@ RP_POP = 135_800_000
 RP_WORK = 68_010_000
 
 CFG = {
-    "gov": 0, "led_c": 0, "led_v": 0, "tax": 15, "cb": 5, "usd": 100,
+    "gov": 0, "led_c": 0, "led_v": 0, "tax": 0, "cb": 5, "usd": 100,
     "base_m": 0, "sync": 1, "rp_gdp": 0, "rp_m2": 0, "rp_priv": 0,
     "rp_gov": 0, "rp_spend": 0, "rp_co": 0,
     "sec_h": 0, "sec_e": 0, "sec_i": 0, "sec_ind": 0, "sec_c": 0, "sec_soc": 0,
+    "spent_jobs": 0, "spent_bonuses": 0, "spent_loans": 0,
+    "spent_deposit_interest": 0, "spent_grants": 0,
 }
 CO = {
     "total_all": 0, "total": 0, "active": 0, "frozen": 0, "auction": 0,
@@ -107,6 +109,10 @@ class InsufficientFunds(WalletError):
     def __init__(self, available):
         self.available = available
         super().__init__(f"недостаточно средств: {available}")
+
+
+class TreasuryError(WalletError):
+    """В госбюджете не хватает денег на выплату."""
 
 
 class AccountError(WalletError):
@@ -807,6 +813,56 @@ class Economy:
         return party
 
     # ---------- казна и эмиссия ----------
+    def treasury_balance(self):
+        return num(self.d["cfg"].get("gov"))
+
+    def spending_summary(self):
+        cfg = self.d["cfg"]
+        return {
+            "jobs": num(cfg.get("spent_jobs")),
+            "bonuses": num(cfg.get("spent_bonuses")),
+            "loans": num(cfg.get("spent_loans")),
+            "deposit_interest": num(cfg.get("spent_deposit_interest")),
+            "grants": num(cfg.get("spent_grants")),
+        }
+
+    def _spend_gov(self, amount, counter, purpose, uid=None, guild_id=0,
+                   allow_partial=False):
+        """Списывает выплату из госбюджета и пишет её в учёт расходов.
+
+        При allow_partial=True списывает сколько есть (нужно для процентов
+        по вкладам), иначе бросает TreasuryError и ничего не меняет.
+        """
+        amt = round(num(amount))
+        if amt <= 0:
+            return 0
+        balance = self.treasury_balance()
+        if balance <= 0:
+            if allow_partial:
+                return 0
+            raise TreasuryError(
+                f"Госбюджет пуст — выплата ({purpose}) невозможна.\n"
+                "Пополни казну: `!цб казна +<сумма>`.")
+        if balance < amt:
+            if not allow_partial:
+                raise TreasuryError(
+                    f"В госбюджете не хватает денег на выплату ({purpose}): "
+                    f"нужно {fmt(amt)}, в казне {fmt(balance)}.\n"
+                    "Пополни казну: `!цб казна +<сумма>`.")
+            amt = round(balance)
+            if amt <= 0:
+                return 0
+        self._credit_gov(-amt)
+        if counter:
+            self.d["cfg"][counter] = num(self.d["cfg"].get(counter)) + amt
+        self._push_log("treasury_spend", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "amount": amt, "reason": str(purpose),
+            "counter": str(counter or ""), "uid": str(uid or ""),
+            "guild": str(guild_id or 0), "gov": self.treasury_balance(),
+        })
+        return amt
+
     def add_treasury(self, amount, admin=None, reason="emission"):
         amt = round(num(amount))
         if amt == 0:
@@ -1153,10 +1209,12 @@ class Economy:
         return had_settings
 
     # ---------- выдача денег ----------
-    def grant_money(self, uid, amount, admin=None):
+    def grant_money(self, uid, amount, admin=None, guild_id=0):
         amt = round(num(amount))
         if amt <= 0:
             raise ValueError("Сумма должна быть больше нуля.")
+        self._spend_gov(amt, "spent_grants", "выдача",
+                        uid=uid, guild_id=guild_id)
         acc = self.get_account(uid)
         acc["cash"] = num(acc["cash"]) + amt
         log = self.d.setdefault("grants", [])
@@ -1164,11 +1222,13 @@ class Economy:
             log = []
             self.d["grants"] = log
         log.append({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "admin": str(admin or ""), "target": str(uid), "amount": amt})
+                    "admin": str(admin or ""), "target": str(uid),
+                    "amount": amt, "guild": str(guild_id or 0)})
         del log[:-500]
         self.save()
         self.refresh_people()
-        return {"amount": amt, "cash": acc["cash"], "uid": str(uid)}
+        return {"amount": amt, "cash": acc["cash"], "uid": str(uid),
+                "gov": self.treasury_balance()}
 
     # ---------- переводы, работа, бонусы, налоги ----------
     def transfer(self, sender, target, amount, guild_id=0):
@@ -1207,7 +1267,11 @@ class Economy:
     def work(self, uid, guild_id=0):
         salary = round(num(self.setting(guild_id, "работа.зарплата"))
                        * events.salary_mult(self, guild_id))
+        if salary <= 0:
+            raise TreasuryError("Зарплата не настроена.")
         profession = random.choice(JOBS)
+        self._spend_gov(salary, "spent_jobs", "зарплата",
+                        uid=uid, guild_id=guild_id)
         acc = self.get_account(uid)
         acc["cash"] = num(acc["cash"]) + salary
         self._push_log("jobs", {
@@ -1218,7 +1282,7 @@ class Economy:
         self.save()
         self.refresh_people()
         return {"profession": profession, "salary": salary,
-                "cash": num(acc["cash"])}
+                "cash": num(acc["cash"]), "gov": self.treasury_balance()}
 
     def claim_bonus(self, uid, guild_id=0):
         uid = str(uid)
@@ -1243,6 +1307,8 @@ class Economy:
         streak = streak + 1 if last_ts and now - last_ts <= 48 * 3600 else 1
         mult = min(1 + 0.1 * (streak - 1), 2.0)
         amount = round(base * mult)
+        self._spend_gov(amount, "spent_bonuses", "бонус",
+                        uid=uid, guild_id=guild_id)
         acc = self.get_account(uid)
         acc["cash"] = num(acc["cash"]) + amount
         daily[uid] = {"ts": now, "streak": streak}
@@ -1254,7 +1320,8 @@ class Economy:
         self.save()
         self.refresh_people()
         return {"amount": amount, "base": base, "streak": streak,
-                "multiplier": round(mult, 2), "cash": acc["cash"]}
+                "multiplier": round(mult, 2), "cash": acc["cash"],
+                "gov": self.treasury_balance()}
 
     def collect_tax(self, guild_id=0, admin=None, rate=None, threshold=None):
         if rate is None:
@@ -1344,6 +1411,8 @@ class Economy:
                 "Открой счёт: `!счёт открыть`.")
         rate = num(self.setting(guild_id, "кредит.ставка"))
         debt = round(amt * (1 + rate / 100))
+        self._spend_gov(amt, "spent_loans", "кредит",
+                        uid=uid, guild_id=guild_id)
         acc["cash"] = num(acc["cash"]) + amt
         self._loan_state()[uid] = {
             "principal": amt, "rate": rate, "debt": debt, "paid": 0,
@@ -1358,7 +1427,8 @@ class Economy:
         self.save()
         self.refresh_people()
         return {"amount": amt, "rate": rate, "debt": debt,
-                "cash": num(acc["cash"]), "limit": limit}
+                "cash": num(acc["cash"]), "limit": limit,
+                "gov": self.treasury_balance()}
 
     def repay_loan(self, uid, amount=None, guild_id=0):
         uid = str(uid)
@@ -1404,32 +1474,43 @@ class Economy:
         return deposits
 
     def _deposit_accrue(self, raw):
-        """Начисляет проценты за полные сутки. Возвращает сумму процентов."""
+        """Начисляет проценты за полные сутки из госбюджета.
+
+        Возвращает (выплаченные_проценты, число_суток). Если казна пуста,
+        проценты не начисляются и новые деньги не создаются.
+        """
         now = time.time()
         last = num(raw.get("last")) or now
         days = int((now - last) // 86400)
         if days <= 0:
-            return 0
+            return 0, 0
         rate = num(raw.get("rate"))
         interest = round(num(raw.get("amount")) * rate / 100 * days)
+        paid = 0
         if interest > 0:
-            raw["amount"] = num(raw.get("amount")) + interest
-            raw["interest"] = num(raw.get("interest")) + interest
-            self._push_log("deposit_log", {
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "uid": str(raw.get("uid") or ""), "action": "interest",
-                "amount": interest, "days": days,
-            })
+            paid = self._spend_gov(
+                interest, "spent_deposit_interest", "проценты по вкладу",
+                uid=raw.get("uid"), guild_id=raw.get("guild"),
+                allow_partial=True)
+            if paid > 0:
+                raw["amount"] = num(raw.get("amount")) + paid
+                raw["interest"] = num(raw.get("interest")) + paid
+                self._push_log("deposit_log", {
+                    "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "uid": str(raw.get("uid") or ""), "action": "interest",
+                    "amount": paid, "days": days,
+                })
         raw["last"] = last + days * 86400
-        return interest
+        return paid, days
 
     def deposit_info(self, uid):
         raw = self._deposit_state().get(str(uid))
         if not isinstance(raw, dict):
             return None
-        interest = self._deposit_accrue(raw)
-        if interest:
+        interest, days = self._deposit_accrue(raw)
+        if days:
             self.save()
+        if interest:
             self.refresh_people()
         return {"amount": num(raw.get("amount")),
                 "rate": num(raw.get("rate")),
@@ -1574,18 +1655,27 @@ class Economy:
         return rows[:max(1, int(limit))]
 
     # ---------- расчёт ----------
-    def metrics(self):
+    def metrics(self, guild_id=None):
         c = {k: num(self.d["cfg"].get(k), v) for k, v in CFG.items()}
+        if guild_id is not None:
+            c["tax"] = num(self.setting(guild_id, "налог.ставка"))
         co = {k: num(self.d["co"].get(k), v) for k, v in CO.items()}
         p = {k: num(self.d["ppl"].get(k), v) for k, v in PPL.items()}
         pop = int(num(self.d.get("pop")))
         cash, bank, reserve = p["cash"], p["bank"], p["reserve"]
-        priv = cash + bank
+        deposits = 0.0
+        raw_deposits = self.d.get("deposits", {})
+        if isinstance(raw_deposits, dict):
+            for raw in raw_deposits.values():
+                if isinstance(raw, dict):
+                    deposits += num(raw.get("amount"))
+        bank_total = bank + deposits
+        priv = cash + bank_total
         if priv == 0 and p["rich_tot"] > 0:
             cash = priv = p["rich_tot"]
         sec = c["sec_h"] + c["sec_e"] + c["sec_i"] + c["sec_ind"] + c["sec_c"] + c["sec_soc"]
         M0 = cash + c["gov"]
-        M1 = M0 + bank
+        M1 = M0 + bank_total
         M2 = M1 + co["capital"] + sec
         circ = M2 - reserve
         infl = (M2 - c["base_m"]) / c["base_m"] * 100 if c["base_m"] > 0 else 0.0
@@ -1653,6 +1743,7 @@ class Economy:
             "pop": pop, "priv": priv, "sec_tot": sec, "money": M2,
             "money_pc": money_pc, "circ": circ, "infl": infl, "gdp": gdp,
             "gdp_real": gdp_real, "defl": defl, "gdp_pc": gdp_pc,
+            "deposits": deposits,
             "avg_price": avg_price, "basket": basket, "ppp": ppp,
             "gdp_ppp": gdp_ppp, "ppp_dev": ppp_dev, "real_ex": real_ex,
             "real_rate": real_rate, "veloc": veloc, "gov_sh": gov_sh,
@@ -1680,8 +1771,8 @@ class Economy:
         return {"title": title, "description": desc, "color": color,
                 "footer": footer, "buttons": buttons or []}
 
-    def render(self, page=0):
-        m = self.metrics()
+    def render(self, page=0, guild_id=None):
+        m = self.metrics(guild_id)
         page = page % 8
         prev, nxt = (page - 1) % 8, (page + 1) % 8
         btns = [{"id": f"gov_page_{prev}", "label": "◀", "style": "SECONDARY"},
@@ -1698,7 +1789,7 @@ class Economy:
         if page == 1:
             return self.msg("💰 Деньги",
                 f"Деньги в экономике **{fmt(m['money'])}** · в обороте {fmt(m['circ'])} ({n1(m['circ_sh'])}%)\n"
-                f"Казна {fmt(m['gov'])} ({n1(m['gov_sh'])}%) · нал {fmt(m['cash'])} · банк {fmt(m['bank'])}\n"
+                f"Казна {fmt(m['gov'])} ({n1(m['gov_sh'])}%) · нал {fmt(m['cash'])} · банк {fmt(m['bank'])} · вклады {fmt(m['deposits'])}\n"
                 f"Приват {fmt(m['priv'])} ({n1(m['priv_sh'])}%) · арест {fmt(m['reserve'])}\n"
                 f"Капитал {fmt(m['capital'])} · отрасли {fmt(m['sec_tot'])}\n"
                 f"РП: деньги {fmt(m['rp_money'])} · на душу {fmt(m['rp_money_pc'])}\n"
@@ -1741,13 +1832,17 @@ class Economy:
                 "Данные: `!цб ко`",
                 "9b59b6", "Госбюджет · 5/7", btns)
         if page == 6:
+            s = self.spending_summary()
             return self.msg("🏛 Бюджет",
-                f"DS: налог {fmt(m['tax_pot'])} ({n1(m['tax_gdp'])}% ВВП)\n"
+                f"DS: налог {fmt(m['tax_pot'])} ({n1(m['tax_gdp'])}% ВВП) · ставка {n1(m['tax'])}%\n"
                 f"Расходы {fmt(m['spend'])} ({n1(m['spend_gdp'])}%)\n"
                 f"Баланс {fmt(m['balance'])} · дефицит {fmt(m['deficit'])} ({n1(m['def_gdp'])}%)\n"
                 f"РП: налог {fmt(m['rp_tax'])} · расходы {fmt(m['rp_spend'])}\n"
                 f"Баланс {fmt(m['rp_bal'])} · деф. {fmt(m['rp_def'])} ({n1(m['rp_def_gdp'])}%)\n"
                 f"Казна DS {fmt(m['gov'])} · РП {fmt(m['rp_gov'])}\n"
+                f"Из казны: зарплаты {fmt(s['jobs'])} · бонусы {fmt(s['bonuses'])}\n"
+                f"кредиты {fmt(s['loans'])} · проценты {fmt(s['deposit_interest'])} · "
+                f"выдачи {fmt(s['grants'])}\n"
                 f"Ср. зарплата DS: **{fmt(m['avg_salary'])}** · **${n2(m['avg_salary_usd'])}**\n"
                 f"РП: **{fmt(m['rp_salary'])}** · **${n2(m['rp_salary_usd'])}**",
                 "c0392b", "Госбюджет · 6/7", btns)
@@ -1761,8 +1856,14 @@ class Economy:
 
     def treasury_card(self):
         gov = num(self.d["cfg"].get("gov"))
+        s = self.spending_summary()
         lines = [
             f"Сейчас в казне: **{fmt(gov)}**",
+            "",
+            f"Выплачено из казны: зарплаты **{fmt(s['jobs'])}** · "
+            f"бонусы **{fmt(s['bonuses'])}**",
+            f"кредиты **{fmt(s['loans'])}** · проценты по вкладам "
+            f"**{fmt(s['deposit_interest'])}** · выдачи **{fmt(s['grants'])}**",
             "",
             "Пополнить (эмиссия): `!цб казна +100000`",
             "Изъять: `!цб казна -50000`",
@@ -1779,7 +1880,7 @@ class Economy:
         return self.msg("💰 Казна", "\n".join(lines), "2ecc71")
 
     # ---------- роутер ----------
-    def handle(self, text="", component_id=None, admin=None):
+    def handle(self, text="", component_id=None, admin=None, guild_id=None):
         args = text.split()
         if args and args[0].startswith("!"):
             args = args[1:]
@@ -1863,7 +1964,7 @@ class Economy:
             return self.msg("Население", f"Установлено: {n0(self.d['pop'])}", "3498db")
         if not page and len(a1) == 1 and a1 in "01234567":
             page = int(a1)
-        return self.render(page)
+        return self.render(page, guild_id=guild_id)
 
 
 def main():

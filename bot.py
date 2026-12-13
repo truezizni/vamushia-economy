@@ -91,7 +91,10 @@ HELP_PAGES = [
      "**`!цб казна -<сумма>`** — изъять из казны\n"
      "**`!цб миграция`** — перенести старые атрибуты Juniper\n"
      "**`!цб население N`** — задать население DS\n\n"
-     "В бюджете считается средняя зарплата в в.р. и USD (DS и РП).\n\n"
+     "В бюджете считается средняя зарплата в в.р. и USD (DS и РП).\n"
+     "Зарплаты, бонусы, кредиты, проценты по вкладам и `!выдать` "
+     "списываются из казны. Если казна пуста, эти выплаты блокируются — "
+     "новые деньги не создаются (кроме `!украсть`).\n\n"
      "**🔒 Арест — администрация и регуляторы**\n"
      "**`!арест @человек <сумма|все>`** — списать наличные, затем счёт; остаток в резерв\n"
      "**`!арест вернуть @человек <сумма|все>`** — вернуть из резерва наличными\n\n"
@@ -117,8 +120,8 @@ HELP_PAGES = [
      "• по умолчанию: минимум 100 в.р., шанс 70% → 30%, кулдаун 10 минут\n"
      "• при провале компенсация жертве: 25% суммы, минимум 100 в.р. (наличные → счёт)\n\n"
      "**💼 Доходы и переводы**\n"
-     "**`!работа`** — зарплата, кулдаун по умолчанию 4 часа\n"
-     "**`!бонус`** — ежедневный бонус, серия до ×2\n"
+     "**`!работа`** — зарплата из казны, кулдаун по умолчанию 4 часа\n"
+     "**`!бонус`** — ежедневный бонус из казны, серия до ×2\n"
      "**`!перевод @человек <сумма>`** — перевод с комиссией 1%\n"
      "**`!топ`** — топ по капиталу; ещё `!топ наличные`, "
      "`!топ компании`, `!топ партии`"),
@@ -168,8 +171,8 @@ HELP_PAGES = [
      "**`!рег убрать @роль`** — убрать роль\n"
      "**`!рег сброс`** — вернуть роли по умолчанию\n\n"
      "**🔒 Только администрация**\n"
-     "**`!выдать <сумма>`** — выдать деньги себе\n"
-     "**`!выдать @человек <сумма>`** — выдать другому\n\n"
+     "**`!выдать <сумма>`** — выдать деньги себе (из казны)\n"
+     "**`!выдать @человек <сумма>`** — выдать другому (из казны)\n\n"
      "Регуляторам доступны: `!цб`, `!арест`, `!налог`, `!банк создать`, "
      "админ-разделы `!бизреестр`, `!биржа`, `!магазин`, `!лотерея`, "
      "`!выборы`, `!аукцион`, `!событие`, "
@@ -225,14 +228,15 @@ HELP_PAGES = [
      "**`!кредит`** — статус кредита\n"
      "**`!кредит взять <сумма>`** — получить кредит наличными\n"
      "**`!кредит погасить <сумма|все>`** — внести платёж\n"
-     "Кредит выдаётся только клиентам банка (`!счёт открыть`).\n"
+     "Кредит выдаётся из казны и только клиентам банка (`!счёт открыть`).\n"
      "Одновременно можно иметь один кредит. Ставка и лимит — "
      "`!настройки кредит.ставка`, `!настройки кредит.лимит`.\n\n"
      "**`!вклад`** — статус вклада\n"
      "**`!вклад открыть <сумма>`** — открыть вклад\n"
      "**`!вклад пополнить <сумма>`** — добавить деньги\n"
      "**`!вклад закрыть`** — снять всё с процентами\n\n"
-     "Проценты начисляются раз в полные 24 часа и прибавляются к вкладу. "
+     "Проценты начисляются раз в полные 24 часа из госбюджета "
+     "и прибавляются к вкладу. Если казна пуста, проценты не начисляются. "
      "Ставка и максимум — `!настройки вклад.ставка`, "
      "`!настройки вклад.максимум`."),
     ("auction", "🔨 Аукцион и события", "f1c40f",
@@ -484,10 +488,10 @@ async def apply_events(guild, eco: Economy, ev: dict) -> None:
             await sync_owner_roles(guild, eco, uid)
 
 
-def route_button(eco: Economy, cid: str) -> tuple[dict, dict | None]:
+def route_button(eco: Economy, cid: str, guild_id=None) -> tuple[dict, dict | None]:
     try:
         if cid.startswith("gov_page_"):
-            return eco.render(int(cid.rsplit("_", 1)[1])), None
+            return eco.render(int(cid.rsplit("_", 1)[1]), guild_id=guild_id), None
         if cid.startswith("reg:"):
             return business.registry(eco, int(cid.split(":")[1])), None
         if cid.startswith("act:"):
@@ -519,9 +523,10 @@ def route_button(eco: Economy, cid: str) -> tuple[dict, dict | None]:
 
 
 class ActionView(discord.ui.View):
-    def __init__(self, eco: Economy, resp: dict):
+    def __init__(self, eco: Economy, resp: dict, guild_id=None):
         super().__init__(timeout=900)
         self.eco = eco
+        self.guild_id = guild_id
         for item in resp.get("buttons", []):
             btn = discord.ui.Button(label=item["label"], custom_id=item["id"],
                                     style=STYLES.get(item.get("style", "SECONDARY"),
@@ -538,10 +543,10 @@ class ActionView(discord.ui.View):
                 await inter.response.send_message(
                     "⛔ Нет доступа к этому действию.", ephemeral=True)
                 return
-            resp, events = route_button(self.eco, cid)
+            resp, events = route_button(self.eco, cid, self.guild_id)
             if events:
                 await apply_events(inter.guild, self.eco, events)
-            await inter.response.edit_message(embed=to_embed(resp), view=ActionView(self.eco, resp))
+            await inter.response.edit_message(embed=to_embed(resp), view=ActionView(self.eco, resp, self.guild_id))
         return callback
 
 
@@ -869,6 +874,10 @@ class Gov(commands.Cog):
         days = self.eco.setting(gid, "биржа.сессия")
         limit = self.eco.setting(gid, "выдать.максимум")
         party_fee = self.eco.setting(gid, "партия.пошлина")
+        tax_rate = self.eco.setting(gid, "налог.ставка")
+        salary = self.eco.setting(gid, "работа.зарплата")
+        bonus = self.eco.setting(gid, "бонус.сумма")
+        transfer_fee = self.eco.setting(gid, "перевод.комиссия")
         residence_role = self.eco.setting(gid, "внж.роль")
         loan_rate = self.eco.setting(gid, "кредит.ставка")
         loan_limit = self.eco.setting(gid, "кредит.лимит")
@@ -890,6 +899,8 @@ class Gov(commands.Cog):
                 f"🛂 ВНЖ: **{fmt(price)}** · роль "
                 f"**{settings.format_value('внж.роль', residence_role)}**\n"
                 f"📊 Биржа: комиссия **{commission:g}%**, сессия **{days} дн.**\n"
+                f"🏛 Налог: **{tax_rate:g}%** · зарплата **{fmt(salary)}** · "
+                f"бонус **{fmt(bonus)}** · комиссия перевода **{transfer_fee:g}%**\n"
                 f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n"
                 f"🎉 Партии: пошлина "
                 f"**{settings.format_value('партия.пошлина', party_fee)}**\n"
@@ -1240,8 +1251,10 @@ class Gov(commands.Cog):
         if not can_use(self.eco, ctx.author, "цб"):
             return await ctx.send(embed=to_embed(err(
                 "⛔ Нет доступа к госбюджету.")))
-        resp = self.eco.handle("!цб " + args, admin=ctx.author.id)
-        await ctx.send(embed=to_embed(resp), view=ActionView(self.eco, resp) if resp["buttons"] else None)
+        resp = self.eco.handle("!цб " + args, admin=ctx.author.id,
+                               guild_id=ctx.guild.id if ctx.guild else None)
+        await ctx.send(embed=to_embed(resp), view=ActionView(
+            self.eco, resp, ctx.guild.id if ctx.guild else None) if resp["buttons"] else None)
 
     @commands.command(name="арест")
     async def arrest(self, ctx, *, args: str = ""):
@@ -1345,12 +1358,16 @@ class Gov(commands.Cog):
             return await ctx.send(embed=to_embed(err(
                 "Работа доступна только на сервере.")))
         gid = ctx.guild.id if ctx.guild else 0
-        rec = self.eco.work(ctx.author.id, gid)
+        try:
+            rec = self.eco.work(ctx.author.id, gid)
+        except WalletError as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
         e = discord.Embed(
             title="💼 Рабочий день завершён", color=0x2ECC71,
             description=(f"Профессия: **{rec['profession']}**\n"
                          f"Зарплата: **{fmt(rec['salary'])}**\n"
-                         f"Наличные: **{fmt(rec['cash'])}**"))
+                         f"Наличные: **{fmt(rec['cash'])}**\n"
+                         f"Выплачено из казны · остаток: **{fmt(rec['gov'])}**"))
         cooldown = self.eco.command_cooldown(gid, "работа")
         e.set_footer(text=(
             f"Следующая работа через {fmt_wait(cooldown)}"
@@ -1372,7 +1389,8 @@ class Gov(commands.Cog):
             description=(f"Получено: **{fmt(rec['amount'])}**\n"
                          f"Серия: **{rec['streak']}** дн. "
                          f"(×{rec['multiplier']:g})\n"
-                         f"Наличные: **{fmt(rec['cash'])}**"))
+                         f"Наличные: **{fmt(rec['cash'])}**\n"
+                         f"Выплачено из казны · остаток: **{fmt(rec['gov'])}**"))
         e.set_footer(text="Серия растёт при заходе каждый день · максимум ×2")
         await ctx.send(embed=e)
 
@@ -1548,7 +1566,8 @@ class Gov(commands.Cog):
             await add_owner_roles(ctx.guild, self.eco, target.id, "банк")
             resp = business.card(self.eco, key, True)
             return await ctx.send(embed=to_embed(resp),
-                                  view=ActionView(self.eco, resp) if resp["buttons"] else None)
+                                  view=ActionView(self.eco, resp,
+                                                  ctx.guild.id if ctx.guild else None) if resp["buttons"] else None)
         rows = business.banks(self.eco)
         if not rows:
             desc = ("Активных банков с лицензией нет.\n\n"
@@ -1695,7 +1714,8 @@ class Gov(commands.Cog):
                                          "выдать.максимум"))
             if limit and amount > limit:
                 raise ValueError(f"Лимит одной выдачи — {fmt(limit)}.")
-            rec = self.eco.grant_money(target.id, amount, admin=ctx.author.id)
+            rec = self.eco.grant_money(target.id, amount, admin=ctx.author.id,
+                                       guild_id=ctx.guild.id if ctx.guild else 0)
         except (WalletError, ValueError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
         who = "себе" if target.id == ctx.author.id else f"<@{target.id}>"
@@ -1704,6 +1724,7 @@ class Gov(commands.Cog):
             description=(f"Получатель: {who}\n"
                          f"Сумма: **{fmt(rec['amount'])}**\n"
                          f"Наличные получателя: {fmt(rec['cash'])}\n"
+                         f"Выдано из казны · остаток: **{fmt(rec['gov'])}**\n"
                          f"Выдал: <@{ctx.author.id}>"))
         e.set_footer(text="Только администрация")
         await ctx.send(embed=e)
@@ -2472,9 +2493,10 @@ class Gov(commands.Cog):
                 description=(f"Получено: **{fmt(rec['amount'])}**\n"
                              f"Ставка: **{rec['rate']:g}%**\n"
                              f"К возврату: **{fmt(rec['debt'])}**\n"
-                             f"Наличные: **{fmt(rec['cash'])}**\n\n"
+                             f"Наличные: **{fmt(rec['cash'])}**\n"
+                             f"Выдано из казны · остаток: **{fmt(rec['gov'])}**\n\n"
                              "Погашение: `!кредит погасить <сумма|все>`"))
-            e.set_footer(text="Кредит выдаётся только клиентам банка")
+            e.set_footer(text="Кредит выдаётся из казны клиентам банка")
             return await ctx.send(embed=e)
         if sub in ("погасить", "оплатить", "repay", "вернуть"):
             try:
@@ -2595,7 +2617,7 @@ class Gov(commands.Cog):
                      "`!вклад закрыть` — снять всё с процентами"]
         e = discord.Embed(title="🏦 Вклад", color=0xF1C40F,
                           description="\n".join(lines))
-        e.set_footer(text="Проценты начисляются за каждые полные 24 часа")
+        e.set_footer(text="Проценты начисляются из госбюджета раз в полные сутки")
         await ctx.send(embed=e)
 
     async def _auction_role(self, guild, role_id):
@@ -3356,7 +3378,8 @@ class Gov(commands.Cog):
                     resp = err("`!бизреестр [страница|ID]`\n"
                                "Админ/регулятор: `удалить`, `очистить`, `привязать ID [код]`, `закрыть`, `открыть`, "
                                "`передать ID @человек`, `пересчитать ID`")
-            await ctx.send(embed=to_embed(resp), view=ActionView(self.eco, resp) if resp["buttons"] else None)
+            await ctx.send(embed=to_embed(resp), view=ActionView(
+                self.eco, resp, ctx.guild.id if ctx.guild else None) if resp["buttons"] else None)
         except (business.BusinessError, WalletError, ValueError) as e:
             await ctx.send(embed=to_embed(err(str(e))))
 
@@ -3410,7 +3433,7 @@ class Gov(commands.Cog):
                     await apply_events(ctx.guild, self.eco, events)
             else:
                 resp = market.help_page()
-            view = ActionView(self.eco, resp) if resp.get("buttons") else None
+            view = ActionView(self.eco, resp, gid) if resp.get("buttons") else None
             await ctx.send(embed=to_embed(resp), view=view)
         except (business.BusinessError, WalletError, ValueError) as e:
             await ctx.send(embed=to_embed(err(str(e))))

@@ -182,11 +182,14 @@ def shop_refund(eco: Economy, guild_id, uid, amount) -> None:
     amount = round(num(amount))
     if amount <= 0:
         return
+    paid = eco._spend_gov(amount, "spent_refunds", "возврат за товар",
+                          uid=uid, guild_id=guild_id, allow_partial=True)
+    if paid <= 0:
+        return
     acc = eco.get_account(uid)
-    acc["cash"] = num(acc["cash"]) + amount
-    eco.d["cfg"]["gov"] = num(eco.d["cfg"].get("gov")) - amount
+    acc["cash"] = num(acc["cash"]) + paid
     state = _shop_state(eco, guild_id)
-    state["log"].append({"ts": _now(), "uid": str(uid), "refund": amount})
+    state["log"].append({"ts": _now(), "uid": str(uid), "refund": paid})
     del state["log"][:-500]
     eco.save()
     eco.refresh_people()

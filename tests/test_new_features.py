@@ -12,7 +12,7 @@ import events
 import market
 import settings
 from economy import (AccountError, Economy, InsufficientFunds, PartyError,
-                     WalletError)
+                     TreasuryError, WalletError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -101,16 +101,21 @@ class WorkBonusTaxTest(Base):
     def test_work_salary_and_event_multiplier(self):
         rec = self.eco.work(UID, GID)
         self.assertEqual(rec["salary"], 2000)
+        self.assertEqual(rec["gov"], 98000)
         self.assertEqual(self.acc()["cash"], 12000)
         events.start(self.eco, GID, key="бум", hours=2)
         rec = self.eco.work(UID, GID)
         self.assertEqual(rec["salary"], 3000)
+        self.assertEqual(rec["gov"], 95000)
         self.assertEqual(self.acc()["cash"], 15000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 95000)
+        self.assertEqual(self.eco.spending_summary()["jobs"], 5000)
 
     def test_bonus_streak_and_cooldown(self):
         self.eco.set_setting(GID, "бонус.сумма", 1000)
         rec = self.eco.claim_bonus(UID, GID)
         self.assertEqual((rec["amount"], rec["streak"]), (1000, 1))
+        self.assertEqual(rec["gov"], 99000)
         with self.assertRaises(WalletError):
             self.eco.claim_bonus(UID, GID)
         self.eco.d["daily"][UID] = {
@@ -118,6 +123,36 @@ class WorkBonusTaxTest(Base):
         rec = self.eco.claim_bonus(UID, GID)
         self.assertEqual((rec["amount"], rec["streak"]), (1100, 2))
         self.assertEqual(self.acc()["cash"], 12100)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 97900)
+        self.assertEqual(self.eco.spending_summary()["bonuses"], 2100)
+
+    def test_empty_treasury_blocks_payouts_but_not_theft(self):
+        self.eco.d["cfg"]["gov"] = 0
+        self.eco.set_setting(GID, "бонус.сумма", 1000)
+        with self.assertRaises(TreasuryError):
+            self.eco.work(UID, GID)
+        with self.assertRaises(TreasuryError):
+            self.eco.claim_bonus(UID, GID)
+        with self.assertRaises(TreasuryError):
+            self.eco.take_loan(UID, 1000, GID)
+        with self.assertRaises(TreasuryError):
+            self.eco.grant_money(UID, 100, admin=OTHER, guild_id=GID)
+        self.assertEqual(self.acc()["cash"], 10000)
+        self.assertIsNone(self.eco.loan_info(UID))
+        rec = self.eco.steal(UID, OTHER, 100, rng=lambda: 0.0)
+        self.assertTrue(rec["success"])
+        self.assertEqual(self.acc()["cash"], 10100)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 0)
+
+    def test_treasury_card_shows_spending(self):
+        self.eco.work(UID, GID)
+        self.eco.claim_bonus(UID, GID)
+        card = self.eco.treasury_card()["description"]
+        self.assertIn("зарплаты", card)
+        self.assertIn("2 000", card)
+        budget = self.eco.render(6, guild_id=GID)["description"]
+        self.assertIn("Из казны: зарплаты", budget)
+        self.assertIn("бонусы", budget)
 
     def test_tax_collects_from_cash_first(self):
         gov = self.eco.d["cfg"]["gov"]
@@ -267,18 +302,20 @@ class LoanDepositTest(Base):
         rec = self.eco.take_loan(UID, 10000, GID)
         self.assertEqual(rec["rate"], 10)
         self.assertEqual(rec["debt"], 11000)
+        self.assertEqual(rec["gov"], gov - 10000)
         self.assertEqual(self.acc()["cash"], 20000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov - 10000)
         with self.assertRaises(WalletError):
             self.eco.take_loan(UID, 1000, GID)
         rec = self.eco.repay_loan(UID, 5000, GID)
         self.assertEqual(rec["left"], 6000)
         self.assertEqual(self.acc()["cash"], 15000)
-        self.assertEqual(self.eco.d["cfg"]["gov"], gov + 5000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov - 5000)
         rec = self.eco.repay_loan(UID, None, GID)
         self.assertTrue(rec["closed"])
         self.assertEqual(self.acc()["cash"], 9000)
         self.assertIsNone(self.eco.loan_info(UID))
-        self.assertEqual(self.eco.d["cfg"]["gov"], gov + 11000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov + 1000)
 
     def test_loan_requires_account_and_limit(self):
         self.acc()["acct"] = False
@@ -289,19 +326,38 @@ class LoanDepositTest(Base):
             self.eco.take_loan(UID, 100_000_000, GID)
 
     def test_deposit_interest_and_close(self):
+        gov = self.eco.d["cfg"]["gov"]
         rec = self.eco.open_deposit(UID, 10000, GID)
         self.assertEqual(rec["rate"], 0.5)
         self.assertEqual(self.acc()["cash"], 0)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov)
         raw = self.eco.d["deposits"][UID]
         raw["last"] -= 2 * 86400
         info = self.eco.deposit_info(UID)
         self.assertEqual(info["interest"], 100)
         self.assertEqual(info["amount"], 10100)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov - 100)
         rec = self.eco.close_deposit(UID)
         self.assertEqual(rec["amount"], 10100)
         self.assertEqual(rec["interest"], 100)
         self.assertEqual(self.acc()["cash"], 10100)
         self.assertIsNone(self.eco.deposit_info(UID))
+
+    def test_deposit_interest_stops_when_treasury_empty(self):
+        self.eco.open_deposit(UID, 10000, GID)
+        gov = self.eco.d["cfg"]["gov"]
+        self.eco.d["cfg"]["gov"] = 40
+        raw = self.eco.d["deposits"][UID]
+        raw["last"] -= 2 * 86400
+        info = self.eco.deposit_info(UID)
+        self.assertEqual(info["interest"], 40)
+        self.assertEqual(info["amount"], 10040)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 0)
+        raw["last"] -= 86400
+        info = self.eco.deposit_info(UID)
+        self.assertEqual(info["interest"], 40)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 0)
+        self.assertGreater(gov, 0)
 
     def test_deposit_topup_and_limit(self):
         with self.assertRaises(WalletError):

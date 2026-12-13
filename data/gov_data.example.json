@@ -2,11 +2,16 @@
   "pop": 135800000,
   "cfg": {
     "gov": 6000000,
-    "tax": 15,
+    "tax": 0,
     "cb": 5,
     "usd": 100,
     "base_m": 0,
-    "sync": 1
+    "sync": 1,
+    "spent_jobs": 0,
+    "spent_bonuses": 0,
+    "spent_loans": 0,
+    "spent_deposit_interest": 0,
+    "spent_grants": 0
   },
   "companies": [
     {

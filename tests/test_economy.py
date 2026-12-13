@@ -102,6 +102,30 @@ class EconomyTest(unittest.TestCase):
             self.assertNotIn("M2", text)
         self.assertIn("Деньги в экономике",
                       self.eco.render(0)["description"])
+
+    def test_dashboard_uses_guild_tax_rate(self):
+        self.eco.set_setting(777, "налог.ставка", 10)
+        self.eco.d["cfg"]["tax"] = 15
+        text = self.eco.render(0, guild_id=777)["description"]
+        self.assertIn("налог 10%", text)
+        self.assertNotIn("налог 15%", text)
+        budget = self.eco.render(6, guild_id=777)["description"]
+        self.assertIn("ставка 10", budget)
+        handled = self.eco.handle("!цб", guild_id=777)
+        self.assertIn("налог 10%", handled["description"])
+        button = self.eco.handle(component_id="gov_page_0", guild_id=777)
+        self.assertIn("налог 10%", button["description"])
+
+    def test_deposits_do_not_change_money_supply(self):
+        self.eco.refresh_people()
+        before = self.eco.metrics()["money"]
+        uid = "1" * 18
+        acc = self.eco.get_account(uid)
+        acc["bank"] = acc["bank"] - 100
+        self.eco.d["deposits"] = {uid: {"amount": 100.0}}
+        self.eco.refresh_people()
+        self.assertAlmostEqual(self.eco.metrics()["money"], before)
+        self.assertEqual(self.eco.metrics()["deposits"], 100)
         self.assertIn("Ср. зарплата", self.eco.render(6)["description"])
 
     def test_treasury_emission_and_withdrawal(self):

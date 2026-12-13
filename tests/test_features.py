@@ -10,7 +10,7 @@ import business
 import market
 import settings
 from economy import (AccountError, Economy, InsufficientFunds, PartyError,
-                     ResidenceError, TheftCooldown, TheftError)
+                     ResidenceError, TheftCooldown, TheftError, TreasuryError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -306,21 +306,30 @@ class RegulationTest(Base):
 
 
 class GrantMoneyTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.eco.d["cfg"]["gov"] = 100000
+        self.eco.save()
+
     def test_grant_to_self_and_other(self):
-        rec = self.eco.grant_money(UID, 1500, admin=OTHER)
+        rec = self.eco.grant_money(UID, 1500, admin=OTHER, guild_id="123")
         self.assertEqual(rec["amount"], 1500)
         self.assertEqual(rec["cash"], 6500)
+        self.assertEqual(rec["gov"], 98500)
         self.assertEqual(self.eco.get_account(UID)["cash"], 6500)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 98500)
         self.assertEqual(len(self.eco.d["grants"]), 1)
         self.assertEqual(self.eco.d["grants"][0]["admin"], OTHER)
-        other = self.eco.grant_money(OTHER, 250, admin=UID)
+        other = self.eco.grant_money(OTHER, 250, admin=UID, guild_id="123")
         self.assertEqual(other["cash"], 250)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 98250)
         self.assertEqual(len(self.eco.d["grants"]), 2)
 
     def test_grant_persists(self):
         self.eco.grant_money(UID, 777, admin=OTHER)
         reloaded = Economy(self.path)
         self.assertEqual(reloaded.get_account(UID)["cash"], 5777)
+        self.assertEqual(reloaded.d["cfg"]["gov"], 99223)
         self.assertEqual(len(reloaded.d["grants"]), 1)
 
     def test_grant_rejects_bad_amounts(self):
@@ -328,6 +337,13 @@ class GrantMoneyTest(Base):
             self.eco.grant_money(UID, 0)
         with self.assertRaises(ValueError):
             self.eco.grant_money(UID, -100)
+        self.assertEqual(self.eco.get_account(UID)["cash"], 5000)
+        self.assertEqual(self.eco.d["cfg"]["gov"], 100000)
+
+    def test_grant_requires_treasury(self):
+        self.eco.d["cfg"]["gov"] = 0
+        with self.assertRaises(TreasuryError):
+            self.eco.grant_money(UID, 100)
         self.assertEqual(self.eco.get_account(UID)["cash"], 5000)
 
 
