@@ -155,6 +155,13 @@ VALUE_SPECS = {
         "category": "🛂 ВНЖ",
         "aliases": ("внж.стоимость", "внж.price", "residence.price"),
     },
+    "внж.роль": {
+        "label": "Роль ВНЖ", "default": 0, "min": 0,
+        "max": 18_446_744_073_709_551_615, "kind": "role", "unit": "",
+        "category": "🛂 ВНЖ",
+        "aliases": ("внж.role", "residence.role", "роль.внж",
+                    "внж.роль_выдачи"),
+    },
     "биржа.комиссия": {
         "label": "Комиссия биржи", "default": 1, "min": 0, "max": 50,
         "kind": "float", "unit": "%", "category": "📊 Биржа",
@@ -235,6 +242,8 @@ def format_value(key: str, value) -> str:
         return "без лимита"
     if key == "партия.пошлина" and not value:
         return "бесплатно"
+    if spec["kind"] == "role":
+        return f"<@&{int(value)}>" if value else "авто"
     if spec["kind"] == "float":
         shown = f"{value:g}"
     else:
@@ -253,6 +262,31 @@ def coerce_value(key: str, raw):
     spec = VALUE_SPECS.get(key)
     if not spec:
         raise KeyError(f"Неизвестная настройка: {key}")
+    if spec["kind"] == "role":
+        if raw is None or raw == "":
+            return 0
+        if isinstance(raw, str):
+            text = raw.strip().casefold()
+            if text in ("", "0", "авто", "auto", "сброс", "reset",
+                        "поумолчанию", "по умолчанию", "default",
+                        "нет", "выкл", "off"):
+                return 0
+            match = re.search(r"\d+", text)
+            if not match:
+                raise ValueError(
+                    "Укажи роль через @упоминание или её ID.")
+            role_id = int(match.group(0))
+        else:
+            try:
+                role_id = int(raw)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "Укажи роль через @упоминание или её ID.") from None
+        if role_id <= 0:
+            return 0
+        if role_id > spec["max"]:
+            raise ValueError(f"{spec['label']}: слишком большой ID роли.")
+        return role_id
     if isinstance(raw, str):
         text = raw.strip().casefold().replace(" ", "").replace(",", ".")
         for suffix in ("в.р.", "в.р", "вр", "%", "дн.", "дней", "дн"):

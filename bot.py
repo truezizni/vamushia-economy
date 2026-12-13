@@ -141,6 +141,8 @@ HELP_PAGES = [
      "После покупки выдаётся роль **ВНЖ**.\n\n"
      "**🔒 Администрация и регуляторы**\n"
      "**`!внж цена <сумма>`** — установить цену\n"
+     "**`!внж роль @роль`** — какую роль выдавать с ВНЖ\n"
+     "**`!внж роль сброс`** — авто (роль из настроек/`ВНЖ`)\n"
      "**`!внж выдать @человек`** — выдать бесплатно\n"
      "**`!внж забрать @человек`** — отозвать ВНЖ"),
     ("access", "🔐 Регуляторы", "e74c3c",
@@ -156,7 +158,8 @@ HELP_PAGES = [
      "**`!выдать <сумма>`** — выдать деньги себе\n"
      "**`!выдать @человек <сумма>`** — выдать другому\n\n"
      "Регуляторам доступны: `!цб`, `!арест`, `!банк создать`, "
-     "админ-разделы `!бизреестр` и `!биржа`, `!внж цена/выдать/забрать`."),
+     "админ-разделы `!бизреестр` и `!биржа`, "
+     "`!внж цена/роль/выдать/забрать`."),
     ("settings", "⚙️ Настройки", "95a5a6",
      "**Только администрация**\n"
      "`!настройки` — обзор\n"
@@ -166,6 +169,7 @@ HELP_PAGES = [
      "**Значения**\n"
      "`!настройки <ключ> <значение>`\n"
      "`!настройки внж.цена 50000`\n"
+     "`!настройки внж.роль @роль`\n"
      "`!настройки кража.шанс_макс 80`\n"
      "`!настройки биржа.комиссия 2`\n\n"
      "**Доступ**\n"
@@ -179,8 +183,9 @@ HELP_PAGES = [
      "`!настройки сброс <ключ>`\n"
      "`!настройки сброс` — всё для сервера\n\n"
      "Ключи: `кража.минимум`, `кража.шанс_макс`, `кража.шанс_мин`, "
-     "`кража.штраф`, `кража.штраф_мин`, `внж.цена`, `биржа.комиссия`, "
-     "`биржа.сессия`, `выдать.максимум`, `партия.пошлина`."),
+     "`кража.штраф`, `кража.штраф_мин`, `внж.цена`, `внж.роль`, "
+     "`биржа.комиссия`, `биржа.сессия`, `выдать.максимум`, "
+     "`партия.пошлина`."),
     ("parties", "🎉 Партии", "9b59b6",
      "**`!партия`** — список партий (формируется автоматически)\n"
      "**`!партия инфо <ID|название>`** — карточка\n"
@@ -333,9 +338,18 @@ async def get_member(guild, uid):
         return None
 
 
-async def get_residence_role(guild, create=True):
+async def get_residence_role(guild, create=True, role_id=0):
     if not guild:
         return None
+    if role_id:
+        role_id = int(role_id)
+        role = guild.get_role(role_id)
+        if role:
+            return role
+        try:
+            return await guild.fetch_role(role_id)
+        except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+            return None
     if RESIDENCE_ROLE_ID:
         role = guild.get_role(RESIDENCE_ROLE_ID)
         if role:
@@ -734,8 +748,13 @@ class Gov(commands.Cog):
     async def grant_residence_role(self, member, guild) -> bool:
         if not isinstance(member, discord.Member):
             return False
-        role = await get_residence_role(guild)
+        configured = self.eco.setting(guild.id, "внж.роль") if guild else 0
+        role = await get_residence_role(guild, role_id=configured)
         if not role:
+            if configured:
+                raise ResidenceError(
+                    "Роль ВНЖ не найдена на сервере. Задай её заново: "
+                    "`!внж роль @роль`.")
             raise ResidenceError(
                 "Не могу выдать роль ВНЖ. Проверь право «Управлять ролями» "
                 "и позицию роли бота.")
@@ -751,7 +770,8 @@ class Gov(commands.Cog):
     async def remove_residence_role(self, member, guild) -> None:
         if not isinstance(member, discord.Member):
             return
-        role = await get_residence_role(guild, create=False)
+        configured = self.eco.setting(guild.id, "внж.роль") if guild else 0
+        role = await get_residence_role(guild, create=False, role_id=configured)
         if role and member.get_role(role.id):
             try:
                 await member.remove_roles(role, reason="экономика: ВНЖ отозван")
@@ -781,6 +801,7 @@ class Gov(commands.Cog):
         days = self.eco.setting(gid, "биржа.сессия")
         limit = self.eco.setting(gid, "выдать.максимум")
         party_fee = self.eco.setting(gid, "партия.пошлина")
+        residence_role = self.eco.setting(gid, "внж.роль")
         e = discord.Embed(
             title="⚙️ Настройки сервера", color=0x95A5A6,
             description=(
@@ -792,7 +813,8 @@ class Gov(commands.Cog):
                 f"шанс **{chance_max}% → {chance_min}%**, "
                 f"штраф **{fine}%** (мин. {fmt(fine_min)})\n"
                 f"⏱ Кулдаун кражи: **{fmt_wait(cooldown) if cooldown else 'нет'}**\n"
-                f"🛂 ВНЖ: **{fmt(price)}**\n"
+                f"🛂 ВНЖ: **{fmt(price)}** · роль "
+                f"**{settings.format_value('внж.роль', residence_role)}**\n"
                 f"📊 Биржа: комиссия **{commission:g}%**, сессия **{days} дн.**\n"
                 f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n"
                 f"🎉 Партии: пошлина "
@@ -883,6 +905,8 @@ class Gov(commands.Cog):
                 "**Значения**\n"
                 "`!настройки <ключ> <значение>`\n"
                 "`!настройки внж.цена 50000`\n"
+                "`!настройки внж.роль @роль`\n"
+                "`!настройки внж.роль 0` — авто\n"
                 "`!настройки кража.шанс_макс 80`\n"
                 "`!настройки биржа.комиссия 2`\n"
                 "`!настройки выдать.максимум 100000`\n\n"
@@ -906,14 +930,18 @@ class Gov(commands.Cog):
         custom = self.eco.has_setting(guild_id, key)
         default = (self.eco.residence_price() if key == "внж.цена"
                    else spec["default"])
-        lo = settings.format_value(key, spec["min"])
-        hi = settings.format_value(key, spec["max"])
+        if spec["kind"] == "role":
+            limits = "Допустимо: @роль или её ID · `0` — авто"
+        else:
+            lo = settings.format_value(key, spec["min"])
+            hi = settings.format_value(key, spec["max"])
+            limits = f"Допустимо: {lo} — {hi}"
         e = discord.Embed(
             title=f"⚙️ {spec['label']}", color=0x95A5A6,
             description=(f"`{key}`\n"
                          f"Сейчас: **{settings.format_value(key, value)}**\n"
                          f"По умолчанию: {settings.format_value(key, default)}\n"
-                         f"Допустимо: {lo} — {hi}\n"
+                         f"{limits}\n"
                          f"Источник: **{'настроено для сервера' if custom else 'по умолчанию'}**\n\n"
                          f"Изменить: `!настройки {key} <значение>`\n"
                          f"Сброс: `!настройки сброс {key}`"))
@@ -954,11 +982,28 @@ class Gov(commands.Cog):
         if not value_text:
             return await ctx.send(embed=self.setting_card_embed(guild_id, key))
         spec = settings.VALUE_SPECS[key]
+        if spec["kind"] == "role" and ctx.message.role_mentions:
+            value_text = str(ctx.message.role_mentions[0].id)
         try:
             old = self.eco.setting(guild_id, key)
             new = self.eco.set_setting(guild_id, key, value_text)
         except (ValueError, KeyError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
+        if spec["kind"] == "role" and new and ctx.guild:
+            role = ctx.guild.get_role(new)
+            if role is None:
+                try:
+                    role = await ctx.guild.fetch_role(new)
+                except (discord.NotFound, discord.HTTPException,
+                        discord.Forbidden):
+                    role = None
+            if role is None:
+                if old:
+                    self.eco.set_setting(guild_id, key, old)
+                else:
+                    self.eco.reset_setting(guild_id, key)
+                return await ctx.send(embed=to_embed(err(
+                    f"Роль <@&{new}> не найдена на сервере.")))
         e = discord.Embed(
             title=f"⚙️ {spec['label']}", color=0x2ECC71,
             description=(f"`{key}`\n"
@@ -1385,6 +1430,8 @@ class Gov(commands.Cog):
                              "`!внж купить` — купить ВНЖ\n\n"
                              "Админ/регулятор:\n"
                              "`!внж цена <сумма>`\n"
+                             "`!внж роль @роль` — роль, выдаваемая с ВНЖ\n"
+                             "`!внж роль сброс` — вернуть авто-режим\n"
                              "`!внж выдать @человек`\n"
                              "`!внж забрать @человек`")))
 
@@ -1408,6 +1455,65 @@ class Gov(commands.Cog):
             return await ctx.send(embed=discord.Embed(
                 title="🛂 Цена ВНЖ изменена", color=0x2ECC71,
                 description=f"Новая цена: **{fmt(price)}**"))
+
+        if sub in ("роль", "role"):
+            if not can_use(self.eco, ctx.author, "внж.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению ВНЖ.")))
+            if not ctx.guild:
+                return await ctx.send(embed=to_embed(err(
+                    "Роль ВНЖ настраивается только на сервере.")))
+            gid = ctx.guild.id
+            current = self.eco.setting(gid, "внж.роль")
+            text = rest.strip()
+            if not text:
+                role = await get_residence_role(ctx.guild, create=False,
+                                                role_id=current)
+                if current:
+                    shown = (role.mention if role
+                             else f"<@&{current}> · роль не найдена")
+                else:
+                    shown = (f"{role.mention} (по умолчанию)" if role
+                             else "авто · будет создана при выдаче")
+                return await ctx.send(embed=discord.Embed(
+                    title="🛂 Роль ВНЖ", color=0xF1C40F,
+                    description=(f"Сейчас: **{shown}**\n\n"
+                                 "Изменить: `!внж роль @роль` или "
+                                 "`!внж роль <ID>`\n"
+                                 "Сбросить в авто: `!внж роль сброс`")))
+            mentions = ctx.message.role_mentions
+            value = str(mentions[0].id) if mentions else text
+            try:
+                new = self.eco.set_setting(gid, "внж.роль", value)
+            except (ValueError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            if new and not ctx.guild.get_role(new):
+                try:
+                    await ctx.guild.fetch_role(new)
+                except (discord.NotFound, discord.HTTPException,
+                        discord.Forbidden):
+                    if current:
+                        self.eco.set_setting(gid, "внж.роль", current)
+                    else:
+                        self.eco.reset_setting(gid, "внж.роль")
+                    return await ctx.send(embed=to_embed(err(
+                        f"Роль <@&{new}> не найдена на сервере.")))
+            if new:
+                desc = (f"Роль **{settings.format_value('внж.роль', new)}** "
+                        "будет выдаваться вместе с ВНЖ.\n\n"
+                        "Убедись, что роль бота выше этой роли.")
+                if current and current != new:
+                    desc += ("\n\nУже выданные ВНЖ сохранят прежнюю роль — "
+                             "сними её вручную при необходимости.")
+            else:
+                role = await get_residence_role(ctx.guild, create=False)
+                resolved = (role.mention if role
+                            else "будет создана при выдаче")
+                desc = ("Режим **авто**.\n"
+                        f"Сейчас используется: {resolved}")
+            return await ctx.send(embed=discord.Embed(
+                title="🛂 Роль ВНЖ обновлена", color=0x2ECC71,
+                description=desc))
 
         if sub in ("выдать", "grant", "забрать", "revoke"):
             if not can_use(self.eco, ctx.author, "внж.управление"):

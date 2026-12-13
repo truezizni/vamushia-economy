@@ -387,6 +387,28 @@ class SettingsTest(Base):
         self.assertTrue(self.eco.reset_setting(self.GID, "внж.цена"))
         self.assertEqual(self.eco.residence_price(self.GID), 50000)
 
+    def test_residence_role_setting(self):
+        self.assertEqual(self.eco.setting(self.GID, "внж.роль"), 0)
+        self.assertEqual(settings.format_value("внж.роль", 0), "авто")
+        self.assertEqual(
+            settings.format_value("внж.роль", 123456789), "<@&123456789>")
+        self.assertEqual(
+            self.eco.set_setting(self.GID, "внж.роль", 123456789), 123456789)
+        self.assertEqual(self.eco.setting(self.GID, "внж.роль"), 123456789)
+        self.assertEqual(
+            self.eco.set_setting(self.GID, "внж.роль", "<@&987654321>"),
+            987654321)
+        with self.assertRaises(ValueError):
+            self.eco.set_setting(self.GID, "внж.роль", "без id")
+        self.assertEqual(
+            self.eco.set_setting(self.GID, "внж.роль", "сброс"), 0)
+        self.assertTrue(self.eco.has_setting(self.GID, "внж.роль"))
+        self.assertEqual(
+            self.eco.set_setting(self.GID, "внж.роль", "777"), 777)
+        reloaded = Economy(self.path)
+        self.assertEqual(reloaded.setting(self.GID, "внж.роль"), 777)
+        self.assertEqual(reloaded.setting("111", "внж.роль"), 0)
+
     def test_access_levels_and_roles(self):
         rule = self.eco.set_access_level(self.GID, "биржа управление", "админ")
         self.assertEqual(rule["level"], "админ")
