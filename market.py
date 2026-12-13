@@ -356,3 +356,74 @@ def sell(eco: Economy, uid, key: str, qty: int, guild_id=None,
                 f"│ 📉 Цена: {fmt(pr)} ➜ {fmt(p1)}\n"
                 f"│ 📊 Осталось: {n0(have - qty)} акций\n"
                 "└────────────", "e74c3c")
+
+
+def pay_dividends(eco: Economy, key: str, amount, actor=None) -> dict:
+    """Выплачивает дивиденды из капитала компании её владельцу и акционерам."""
+    c = require(eco, key)
+    amount = round(num(amount))
+    if amount <= 0:
+        raise BusinessError("Сумма дивидендов должна быть больше нуля.")
+    capital = num(c["capital"])
+    if amount > capital:
+        raise BusinessError(
+            f"У компании только {fmt(capital)} капитала — выплатить "
+            f"{fmt(amount)} нельзя.")
+    total = num(c["total"])
+    weights = {}
+    owner = str(c["owner"])
+    if total > 0:
+        implicit = max(0.0, total - num(c["held"]))
+        if owner and implicit > 0:
+            weights[owner] = weights.get(owner, 0.0) + implicit
+        portfolios = eco.d.get("portfolios", {})
+        if isinstance(portfolios, dict):
+            for uid, pf in portfolios.items():
+                if not isinstance(pf, dict):
+                    continue
+                h = pf.get(c["key"])
+                qty = num(h.get("qty")) if isinstance(h, dict) else 0
+                if qty > 0:
+                    uid = str(uid)
+                    weights[uid] = weights.get(uid, 0.0) + qty
+    elif owner:
+        weights[owner] = 1.0
+    total_weight = sum(weights.values())
+    if total_weight <= 0:
+        raise BusinessError(
+            "У компании нет держателей — дивиденды некому платить.")
+    payouts = []
+    distributed = 0
+    for uid, weight in weights.items():
+        pay = round(amount * weight / total_weight)
+        if pay <= 0:
+            continue
+        acc = eco.get_account(uid)
+        acc["cash"] = num(acc["cash"]) + pay
+        distributed += pay
+        payouts.append({"uid": uid, "shares": round(weight, 2),
+                        "amount": pay})
+    rest = amount - distributed
+    if rest > 0:
+        if payouts:
+            payouts.sort(key=lambda row: row["amount"], reverse=True)
+            payouts[0]["amount"] += rest
+            acc = eco.get_account(payouts[0]["uid"])
+            acc["cash"] = num(acc["cash"]) + rest
+        else:
+            _credit_gov(eco, rest)
+    c["capital"] = capital - amount
+    c["div"] = amount
+    c["div_at"] = now_ms()
+    put(eco, c)
+    eco._push_log("dividend_log", {
+        "ts": int(time.time() * 1000), "company": c["key"],
+        "actor": str(actor or ""), "amount": amount,
+        "recipients": len(payouts),
+    })
+    eco.save()
+    eco.refresh_companies()
+    eco.refresh_people()
+    payouts.sort(key=lambda row: row["amount"], reverse=True)
+    return {"company": c, "amount": amount, "payouts": payouts,
+            "recipients": len(payouts)}

@@ -6,12 +6,15 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import time
 from pathlib import Path
 
 import discord
 from discord.ext import commands
 
 import business
+import civic
+import events
 import market
 import settings
 from economy import (AccountError, Economy, InsufficientFunds, PartyError,
@@ -76,7 +79,7 @@ HELP_PAGES = [
      "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
      "**📖 Разделы помощи**\n"
      "`!хелп` — этот гайд\n"
-     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп партии` · `!хелп рег` · `!хелп настройки`"),
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп партии` · `!хелп кредиты` · `!хелп аукцион` · `!хелп магазин` · `!хелп рег` · `!хелп настройки`"),
     ("budget", "🏛 Госбюджет", "3498db",
      "**`!цб`** — дашборд, 8 страниц с кнопками ◀ ▶\n"
      "**`!цб 0…7`** — открыть страницу\n"
@@ -91,7 +94,11 @@ HELP_PAGES = [
      "В бюджете считается средняя зарплата в в.р. и USD (DS и РП).\n\n"
      "**🔒 Арест — администрация и регуляторы**\n"
      "**`!арест @человек <сумма|все>`** — списать наличные, затем счёт; остаток в резерв\n"
-     "**`!арест вернуть @человек <сумма|все>`** — вернуть из резерва наличными"),
+     "**`!арест вернуть @человек <сумма|все>`** — вернуть из резерва наличными\n\n"
+     "**🏛 Налог на богатство**\n"
+     "**`!налог`** — ставка, порог и история сборов\n"
+     "**`!налог ставка <процент>`** · **`!налог порог <сумма>`**\n"
+     "**`!налог собрать`** — взыскать со всех счетов в госбюджет"),
     ("wallet", "💵 Баланс и счёт", "2ecc71",
      "**`!баланс`** — финансовый профиль:\n"
      "совокупный капитал, наличные, резерв, счёт, компании и портфель.\n"
@@ -108,7 +115,13 @@ HELP_PAGES = [
      "• крадутся только наличные; счёт и резерв защищены\n"
      "• минимум, шансы, штраф и кулдаун задаются в `!настройки`\n"
      "• по умолчанию: минимум 100 в.р., шанс 70% → 30%, кулдаун 10 минут\n"
-     "• при провале компенсация жертве: 25% суммы, минимум 100 в.р. (наличные → счёт)"),
+     "• при провале компенсация жертве: 25% суммы, минимум 100 в.р. (наличные → счёт)\n\n"
+     "**💼 Доходы и переводы**\n"
+     "**`!работа`** — зарплата, кулдаун по умолчанию 4 часа\n"
+     "**`!бонус`** — ежедневный бонус, серия до ×2\n"
+     "**`!перевод @человек <сумма>`** — перевод с комиссией 1%\n"
+     "**`!топ`** — топ по капиталу; ещё `!топ наличные`, "
+     "`!топ компании`, `!топ партии`"),
     ("business", "🏢 Бизнес", "9b59b6",
      "**`!бизреестр`** — реестр компаний\n"
      "**`!бизреестр <страница>`** — страница реестра\n"
@@ -157,8 +170,9 @@ HELP_PAGES = [
      "**🔒 Только администрация**\n"
      "**`!выдать <сумма>`** — выдать деньги себе\n"
      "**`!выдать @человек <сумма>`** — выдать другому\n\n"
-     "Регуляторам доступны: `!цб`, `!арест`, `!банк создать`, "
-     "админ-разделы `!бизреестр` и `!биржа`, "
+     "Регуляторам доступны: `!цб`, `!арест`, `!налог`, `!банк создать`, "
+     "админ-разделы `!бизреестр`, `!биржа`, `!магазин`, `!лотерея`, "
+     "`!выборы`, `!аукцион`, `!событие`, "
      "`!внж цена/роль/выдать/забрать`."),
     ("settings", "⚙️ Настройки", "95a5a6",
      "**Только администрация**\n"
@@ -185,7 +199,11 @@ HELP_PAGES = [
      "Ключи: `кража.минимум`, `кража.шанс_макс`, `кража.шанс_мин`, "
      "`кража.штраф`, `кража.штраф_мин`, `внж.цена`, `внж.роль`, "
      "`биржа.комиссия`, `биржа.сессия`, `выдать.максимум`, "
-     "`партия.пошлина`."),
+     "`партия.пошлина`, `перевод.комиссия`, `работа.зарплата`, "
+     "`налог.ставка`, `налог.порог`, `бонус.сумма`, `лотерея.билет`, "
+     "`лотерея.комиссия`, `кредит.ставка`, `кредит.лимит`, "
+     "`вклад.ставка`, `вклад.максимум`, `аукцион.длительность`, "
+     "`событие.длительность`."),
     ("parties", "🎉 Партии", "9b59b6",
      "**`!партия`** — список партий (формируется автоматически)\n"
      "**`!партия инфо <ID|название>`** — карточка\n"
@@ -203,6 +221,50 @@ HELP_PAGES = [
      "добавить|исключить|передать|удалить`\n\n"
      "Пошлина за создание по умолчанию **бесплатно**. "
      "Изменить: `!настройки партия.пошлина <сумма>`."),
+    ("banking", "💳 Кредиты и вклады", "2ecc71",
+     "**`!кредит`** — статус кредита\n"
+     "**`!кредит взять <сумма>`** — получить кредит наличными\n"
+     "**`!кредит погасить <сумма|все>`** — внести платёж\n"
+     "Кредит выдаётся только клиентам банка (`!счёт открыть`).\n"
+     "Одновременно можно иметь один кредит. Ставка и лимит — "
+     "`!настройки кредит.ставка`, `!настройки кредит.лимит`.\n\n"
+     "**`!вклад`** — статус вклада\n"
+     "**`!вклад открыть <сумма>`** — открыть вклад\n"
+     "**`!вклад пополнить <сумма>`** — добавить деньги\n"
+     "**`!вклад закрыть`** — снять всё с процентами\n\n"
+     "Проценты начисляются раз в полные 24 часа и прибавляются к вкладу. "
+     "Ставка и максимум — `!настройки вклад.ставка`, "
+     "`!настройки вклад.максимум`."),
+    ("auction", "🔨 Аукцион и события", "f1c40f",
+     "**`!аукцион`** — активные лоты\n"
+     "**`!аукцион ставка <лот> <сумма>`** — сделать ставку\n"
+     "Средства лидера удерживаются до итогов; при перебитии ставки "
+     "предыдущему лидеру деньги возвращаются.\n\n"
+     "**🔒 Регуляторы**\n"
+     "**`!аукцион лот <цена> <название> [@роль] [дней]`** — создать лот\n"
+     "**`!аукцион итоги <лот>`** — завершить досрочно\n"
+     "**`!аукцион отмена <лот>`** — отменить и вернуть ставку\n\n"
+     "**`!событие`** — текущее событие и история\n"
+     "**`!событие старт [ключ] [часы]`** — запустить событие\n"
+     "**`!событие стоп`** — остановить\n\n"
+     "События меняют зарплату, цены магазина и ставку налога. "
+     "Длительность по умолчанию — `!настройки событие.длительность`."),
+    ("civic", "🛒 Магазин, лотерея, выборы", "e67e22",
+     "**`!магазин`** — товары и цены\n"
+     "**`!магазин купить <ID|название>`** — покупка; деньги в госбюджет\n"
+     "**`!лотерея`** — тираж и призовой фонд\n"
+     "**`!лотерея купить [кол-во]`** — купить билеты\n"
+     "**`!выборы`** — кандидаты и голоса\n"
+     "**`!выборы выдвинуться`** — стать кандидатом\n"
+     "**`!выборы голос @человек`** — проголосовать (можно переголосовать)\n\n"
+     "**🔒 Регуляторы**\n"
+     "**`!магазин добавить <цена> <название> [@роль]`**\n"
+     "**`!магазин цена <ID> <сумма>`** · **`!магазин удалить <ID>`**\n"
+     "**`!лотерея розыгрыш`** — провести тираж\n"
+     "**`!выборы старт <дней> [@роль]`** · **`!выборы стоп`**\n"
+     "**`!выборы роль @роль|сброс`** — роль победителю\n\n"
+     "Роль товара/победителя должна быть ниже роли бота. "
+     "Настройки: `лотерея.билет`, `лотерея.комиссия`."),
 ]
 HELP_ALIASES = {
     "старт": 0, "начало": 0, "0": 0,
@@ -215,6 +277,12 @@ HELP_ALIASES = {
     "рег": 6, "регулятор": 6, "регуляторы": 6, "права": 6, "доступ": 6, "6": 6,
     "настройки": 7, "настройка": 7, "конфиг": 7, "сет": 7, "7": 7,
     "партии": 8, "партия": 8, "парт": 8, "party": 8, "parties": 8, "8": 8,
+    "кредит": 9, "кредиты": 9, "займ": 9, "вклад": 9, "вклады": 9,
+    "депозит": 9, "банк.кредит": 9, "9": 9,
+    "аукцион": 10, "аук": 10, "событие": 10, "события": 10, "event": 10,
+    "10": 10,
+    "магазин": 11, "магаз": 11, "shop": 11, "лотерея": 11, "лот": 11,
+    "выборы": 11, "elections": 11, "11": 11,
 }
 
 
@@ -802,6 +870,12 @@ class Gov(commands.Cog):
         limit = self.eco.setting(gid, "выдать.максимум")
         party_fee = self.eco.setting(gid, "партия.пошлина")
         residence_role = self.eco.setting(gid, "внж.роль")
+        loan_rate = self.eco.setting(gid, "кредит.ставка")
+        loan_limit = self.eco.setting(gid, "кредит.лимит")
+        dep_rate = self.eco.setting(gid, "вклад.ставка")
+        dep_limit = self.eco.setting(gid, "вклад.максимум")
+        auction_days = self.eco.setting(gid, "аукцион.длительность")
+        event_hours = self.eco.setting(gid, "событие.длительность")
         e = discord.Embed(
             title="⚙️ Настройки сервера", color=0x95A5A6,
             description=(
@@ -818,7 +892,12 @@ class Gov(commands.Cog):
                 f"📊 Биржа: комиссия **{commission:g}%**, сессия **{days} дн.**\n"
                 f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n"
                 f"🎉 Партии: пошлина "
-                f"**{settings.format_value('партия.пошлина', party_fee)}**\n\n"
+                f"**{settings.format_value('партия.пошлина', party_fee)}**\n"
+                f"💳 Банк: кредит до **{fmt(loan_limit)}** под "
+                f"**{loan_rate:g}%**, вклад **{dep_rate:g}%/сутки** "
+                f"(до {fmt(dep_limit)})\n"
+                f"🔨 Аукцион: **{auction_days} дн.** · "
+                f"🎲 Событие: **{event_hours} ч**\n\n"
                 "`!настройки список` — все значения\n"
                 "`!настройки доступ` — доступ команд\n"
                 "`!настройки кулдауны` — кулдауны\n"
@@ -909,6 +988,9 @@ class Gov(commands.Cog):
                 "`!настройки внж.роль 0` — авто\n"
                 "`!настройки кража.шанс_макс 80`\n"
                 "`!настройки биржа.комиссия 2`\n"
+                "`!настройки перевод.комиссия 2`\n"
+                "`!настройки кредит.ставка 15`\n"
+                "`!настройки событие.длительность 48`\n"
                 "`!настройки выдать.максимум 100000`\n\n"
                 "**Доступ**\n"
                 "`!настройки доступ <команда> все|регулятор|админ|выкл`\n"
@@ -1207,6 +1289,215 @@ class Gov(commands.Cog):
     async def balance(self, ctx):
         await ctx.send(embed=self.balance_embed(ctx.author),
                        view=BalanceView(self, ctx.author))
+
+    @commands.command(name="перевод", aliases=["перевести", "пей", "pay"])
+    async def transfer_cmd(self, ctx, *, args: str = ""):
+        if has_role(ctx.author, BANKRUPT_ROLE):
+            return await ctx.send(embed=to_embed(err(
+                "❌ Ты банкрот. Все экономические операции заблокированы.")))
+        target = ctx.message.mentions[0] if ctx.message.mentions else None
+        words = [w for w in args.split() if not w.startswith("<@")]
+        if target is None and words and words[0].isdigit():
+            target = await get_member(ctx.guild, int(words.pop(0)))
+        if target is None:
+            return await ctx.send(embed=to_embed(err(
+                "Использование: `!перевод @человек <сумма>`\n"
+                "Или: `!перевод <ID> <сумма>`")))
+        if target.id == ctx.author.id:
+            return await ctx.send(embed=to_embed(err(
+                "Себе переводить нельзя.")))
+        if getattr(target, "bot", False):
+            return await ctx.send(embed=to_embed(err("Ботам деньги не нужны.")))
+        if has_role(target, BANKRUPT_ROLE):
+            return await ctx.send(embed=to_embed(err(
+                "❌ Получатель — банкрот. Переводы ему заблокированы.")))
+        if not words:
+            return await ctx.send(embed=to_embed(err(
+                "Укажи сумму: `!перевод @человек <сумма>`.")))
+        try:
+            amount = parse_amount(words[-1])
+            if amount is None:
+                raise ValueError("Укажи точную сумму, а не `все`.")
+            rec = self.eco.transfer(
+                ctx.author.id, target.id, amount,
+                guild_id=ctx.guild.id if ctx.guild else 0)
+        except (WalletError, ValueError) as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        e = discord.Embed(
+            title="💸 Перевод выполнен", color=0x2ECC71,
+            description=(f"Кому: <@{target.id}>\n"
+                         f"Сумма: **{fmt(rec['amount'])}**\n"
+                         f"Комиссия: **{fmt(rec['fee'])}**\n"
+                         f"Списано всего: **{fmt(rec['total'])}**\n\n"
+                         f"💵 наличные: {fmt(rec['cash'])} · "
+                         f"🏦 счёт: {fmt(rec['bank'])}\n"
+                         f"Остаток: {fmt(rec['cash_left'])} / "
+                         f"{fmt(rec['bank_left'])}"))
+        e.set_footer(text="Комиссия уходит в госбюджет")
+        await ctx.send(embed=e)
+
+    @commands.command(name="работа", aliases=["зарплата", "работать"])
+    async def work(self, ctx):
+        if has_role(ctx.author, BANKRUPT_ROLE):
+            return await ctx.send(embed=to_embed(err(
+                "❌ Ты банкрот. Работа недоступна.")))
+        if not isinstance(ctx.author, discord.Member):
+            return await ctx.send(embed=to_embed(err(
+                "Работа доступна только на сервере.")))
+        gid = ctx.guild.id if ctx.guild else 0
+        rec = self.eco.work(ctx.author.id, gid)
+        e = discord.Embed(
+            title="💼 Рабочий день завершён", color=0x2ECC71,
+            description=(f"Профессия: **{rec['profession']}**\n"
+                         f"Зарплата: **{fmt(rec['salary'])}**\n"
+                         f"Наличные: **{fmt(rec['cash'])}**"))
+        cooldown = self.eco.command_cooldown(gid, "работа")
+        e.set_footer(text=(
+            f"Следующая работа через {fmt_wait(cooldown)}"
+            if cooldown else "Можно работать снова"))
+        await ctx.send(embed=e)
+
+    @commands.command(name="бонус", aliases=["дейли", "ежедневно", "daily"])
+    async def bonus(self, ctx):
+        if has_role(ctx.author, BANKRUPT_ROLE):
+            return await ctx.send(embed=to_embed(err(
+                "❌ Ты банкрот. Бонус недоступен.")))
+        gid = ctx.guild.id if ctx.guild else 0
+        try:
+            rec = self.eco.claim_bonus(ctx.author.id, gid)
+        except WalletError as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        e = discord.Embed(
+            title="🎁 Ежедневный бонус", color=0x2ECC71,
+            description=(f"Получено: **{fmt(rec['amount'])}**\n"
+                         f"Серия: **{rec['streak']}** дн. "
+                         f"(×{rec['multiplier']:g})\n"
+                         f"Наличные: **{fmt(rec['cash'])}**"))
+        e.set_footer(text="Серия растёт при заходе каждый день · максимум ×2")
+        await ctx.send(embed=e)
+
+    @commands.command(name="топ", aliases=["рейтинг", "top"])
+    async def top(self, ctx, what: str = ""):
+        kind = what.strip().casefold().replace("ё", "е")
+        gid = ctx.guild.id if ctx.guild else 0
+        if kind in ("компании", "компания", "бизнес", "co"):
+            rows = self.eco.top_companies(10)
+            lines = []
+            for i, row in enumerate(rows, 1):
+                owner = f" · <@{row['owner']}>" if row["owner"] else ""
+                lines.append(f"**{i}.** {row['name']} — "
+                             f"**{fmt(row['value'])}**{owner}")
+            e = discord.Embed(
+                title="🏢 Топ компаний", color=0x9B59B6,
+                description="\n".join(lines) or "Компаний пока нет.")
+            e.set_footer(text="По рыночной стоимости акций")
+            return await ctx.send(embed=e)
+        if kind in ("партии", "партия", "parties"):
+            rows = self.eco.top_parties(gid, 10)
+            lines = []
+            for i, row in enumerate(rows, 1):
+                owner = f" · <@{row['owner']}>" if row["owner"] else ""
+                lines.append(f"**{i}.** {row['name']} — "
+                             f"**{row['members']}** чел.{owner}")
+            e = discord.Embed(
+                title="🎉 Топ партий", color=0x9B59B6,
+                description="\n".join(lines) or "Партий пока нет.")
+            e.set_footer(text="По количеству участников")
+            return await ctx.send(embed=e)
+        by_cash = kind in ("наличные", "кэш", "cash")
+        rows = [row for row in self.eco.top_wealth(
+            10, "cash" if by_cash else "total")
+            if (row["cash"] if by_cash else row["total"]) > 0]
+        lines = []
+        for i, row in enumerate(rows, 1):
+            value = row["cash"] if by_cash else row["total"]
+            lines.append(f"**{i}.** <@{row['uid']}> — **{fmt(value)}**")
+        e = discord.Embed(
+            title=("💵 Топ по наличным" if by_cash else "🏆 Топ по капиталу"),
+            color=0xF1C40F,
+            description="\n".join(lines) or "Пока ни у кого нет денег.")
+        e.set_footer(text="Ещё: !топ наличные · !топ компании · !топ партии")
+        await ctx.send(embed=e)
+
+    @commands.command(name="налог", aliases=["налоги", "tax"])
+    async def tax(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("ставка", "rate", "процент"):
+            if not rest:
+                value = self.eco.setting(gid, "налог.ставка")
+                return await ctx.send(embed=discord.Embed(
+                    title="🏛 Ставка налога",
+                    description=(f"Сейчас: **{value:g}%**\n"
+                                 "Изменить: `!налог ставка <процент>`"),
+                    color=0xF1C40F))
+            try:
+                value = self.eco.set_setting(gid, "налог.ставка", rest)
+            except (ValueError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🏛 Ставка налога изменена",
+                description=f"Новая ставка: **{value:g}%**",
+                color=0x2ECC71))
+        if sub in ("порог", "threshold", "минимум"):
+            if not rest:
+                value = self.eco.setting(gid, "налог.порог")
+                return await ctx.send(embed=discord.Embed(
+                    title="🏛 Необлагаемый порог",
+                    description=(f"Сейчас: **{fmt(value)}**\n"
+                                 "Изменить: `!налог порог <сумма>`"),
+                    color=0xF1C40F))
+            try:
+                value = self.eco.set_setting(gid, "налог.порог", rest)
+            except (ValueError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🏛 Порог изменён",
+                description=f"Не облагается сумма до **{fmt(value)}**.",
+                color=0x2ECC71))
+        if sub in ("собрать", "collect", "взыскать"):
+            words = rest.split()
+            rate = words[0] if words else None
+            threshold = words[1] if len(words) > 1 else None
+            try:
+                rec = self.eco.collect_tax(
+                    gid, admin=ctx.author.id, rate=rate, threshold=threshold)
+            except (ValueError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            lines = [f"Ставка: **{rec['rate']:g}%** · "
+                     f"порог: **{fmt(rec['threshold'])}**",
+                     f"Собрано: **{fmt(rec['total'])}** · "
+                     f"плательщиков: **{rec['payers']}**"]
+            if rec["details"]:
+                lines.append("\n**Кто заплатил больше всех**")
+                for row in rec["details"][:5]:
+                    lines.append(f"• <@{row['uid']}> — {fmt(row['amount'])}")
+            e = discord.Embed(title="🏛 Налог собран", color=0x2ECC71,
+                              description="\n".join(lines))
+            e.set_footer(text="Деньги зачислены в госбюджет")
+            return await ctx.send(embed=e)
+        rate = self.eco.setting(gid, "налог.ставка")
+        threshold = self.eco.setting(gid, "налог.порог")
+        history = [row for row in self.eco.d.get("taxes", [])
+                   if isinstance(row, dict)][-5:]
+        lines = [f"Ставка: **{rate:g}%**",
+                 f"Необлагаемый порог: **{fmt(threshold)}**",
+                 "",
+                 "`!налог ставка <процент>` — изменить ставку",
+                 "`!налог порог <сумма>` — изменить порог",
+                 "`!налог собрать` — взыскать налог со всех счетов"]
+        if history:
+            lines.append("\n**Последние сборы**")
+            for row in reversed(history):
+                lines.append(f"• {row.get('ts', '')[:10]} — "
+                             f"**{fmt(row.get('total', 0))}** "
+                             f"({row.get('payers', 0)} чел.)")
+        e = discord.Embed(title="🏛 Налог на богатство", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Налог списывается сначала с наличных, затем со счёта")
+        await ctx.send(embed=e)
 
     @commands.command(name="банк", aliases=["банки"])
     async def bank(self, ctx, *, args: str = ""):
@@ -1733,6 +2024,859 @@ class Gov(commands.Cog):
         if str(party.get("owner") or "") != str(uid):
             return None, "Только владелец партии может это сделать."
         return party, ""
+
+    async def _apply_election_role(self, guild, result):
+        if not guild or not isinstance(result, dict):
+            return None
+        role_id = int(result.get("role") or 0)
+        winner = str(result.get("winner") or "")
+        if not role_id or not winner:
+            return None
+        role = guild.get_role(role_id)
+        if role is None:
+            try:
+                role = await guild.fetch_role(role_id)
+            except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+                return None
+        member = await get_member(guild, winner)
+        if not member:
+            return role
+        if not member.get_role(role.id):
+            try:
+                await member.add_roles(role,
+                                       reason="экономика: победа на выборах")
+            except (discord.HTTPException, discord.Forbidden):
+                pass
+        return role
+
+    @commands.command(name="магазин", aliases=["магаз", "shop", "store"])
+    async def shop(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("добавить", "add"):
+            if not can_use(self.eco, ctx.author, "магазин.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению магазином.")))
+            words = [w for w in rest.split() if not w.startswith("<@")]
+            if len(words) < 2:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!магазин добавить <цена> <название> "
+                    "[@роль]`")))
+            try:
+                mentions = ctx.message.role_mentions
+                item = civic.shop_add(
+                    self.eco, gid, " ".join(words[1:]), words[0],
+                    mentions[0].id if mentions else 0)
+            except (ValueError, WalletError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            role_text = (self._role_mentions(ctx.guild, [item["role"]])
+                         if item["role"] else "без роли")
+            return await ctx.send(embed=discord.Embed(
+                title="🛒 Товар добавлен", color=0x2ECC71,
+                description=(f"**{item['name']}** · ID `{item['id']}`\n"
+                             f"Цена: **{fmt(item['price'])}**\n"
+                             f"Роль: {role_text}")))
+        if sub in ("удалить", "remove", "del"):
+            if not can_use(self.eco, ctx.author, "магазин.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению магазином.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!магазин удалить <ID|название>`")))
+            try:
+                item = civic.shop_remove(self.eco, gid, rest)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🛒 Товар удалён", color=0xE74C3C,
+                description=f"**{item['name']}** (`{item['id']}`)"))
+        if sub in ("цена", "price"):
+            if not can_use(self.eco, ctx.author, "магазин.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению магазином.")))
+            words = rest.split()
+            if len(words) < 2:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!магазин цена <ID|название> <сумма>`")))
+            try:
+                item = civic.shop_set_price(self.eco, gid, words[0], words[1])
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🛒 Цена изменена", color=0x2ECC71,
+                description=f"**{item['name']}** — **{fmt(item['price'])}**"))
+        if sub in ("купить", "buy"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Покупки недоступны.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!магазин купить <ID|название>`")))
+            item = civic.shop_item(self.eco, gid, rest)
+            if not item:
+                return await ctx.send(embed=to_embed(err("Товар не найден.")))
+            if item["role"] and isinstance(ctx.author, discord.Member) \
+                    and ctx.author.get_role(item["role"]):
+                return await ctx.send(embed=to_embed(err(
+                    "У тебя уже есть эта роль.")))
+            try:
+                rec = civic.shop_buy(self.eco, gid, ctx.author.id, item["id"])
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            role = None
+            if item["role"]:
+                role = ctx.guild.get_role(item["role"]) if ctx.guild else None
+                if role is None and ctx.guild:
+                    try:
+                        role = await ctx.guild.fetch_role(item["role"])
+                    except (discord.NotFound, discord.HTTPException,
+                            discord.Forbidden):
+                        role = None
+                if role is None:
+                    civic.shop_refund(self.eco, gid, ctx.author.id,
+                                      rec["amount"])
+                    return await ctx.send(embed=to_embed(err(
+                        "Роль товара не найдена. Деньги возвращены.")))
+                if isinstance(ctx.author, discord.Member):
+                    try:
+                        await ctx.author.add_roles(
+                            role, reason="экономика: покупка в магазине")
+                    except (discord.HTTPException, discord.Forbidden):
+                        civic.shop_refund(self.eco, gid, ctx.author.id,
+                                          rec["amount"])
+                        return await ctx.send(embed=to_embed(err(
+                            "Не удалось выдать роль. Проверь позицию роли "
+                            "бота. Деньги возвращены.")))
+            e = discord.Embed(
+                title="🛒 Покупка", color=0x2ECC71,
+                description=(f"Товар: **{item['name']}**\n"
+                             f"Списано: **{fmt(rec['amount'])}**\n"
+                             f"💵 наличные: {fmt(rec['cash'])} · "
+                             f"🏦 счёт: {fmt(rec['bank'])}\n"
+                             f"Остаток: {fmt(rec['cash_left'])} / "
+                             f"{fmt(rec['bank_left'])}"))
+            if role:
+                e.description += f"\nРоль **{role.mention}** выдана."
+            e.set_footer(text="Покупки уходят в госбюджет")
+            return await ctx.send(embed=e)
+        items = civic.shop_items(self.eco, gid)
+        lines = []
+        for item in items[:20]:
+            role = (self._role_mentions(ctx.guild, [item["role"]])
+                    if item["role"] else "без роли")
+            lines.append(f"`{item['id']}` **{item['name']}** — "
+                         f"**{fmt(item['price'])}** · {role}")
+            if item["desc"]:
+                lines.append(f"　{item['desc']}")
+        if not lines:
+            lines.append("Пока пусто. Администрация/регуляторы могут добавить "
+                         "товар:\n`!магазин добавить <цена> <название> [@роль]`")
+        e = discord.Embed(title="🛒 Магазин", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Купить: !магазин купить <ID> · "
+                          "роль должна быть ниже роли бота")
+        await ctx.send(embed=e)
+
+    @commands.command(name="лотерея", aliases=["лот", "lottery"])
+    async def lottery(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("купить", "buy", "билет"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Лотерея недоступна.")))
+            qty = rest.split()[0] if rest else "1"
+            try:
+                rec = civic.lottery_buy(self.eco, gid, ctx.author.id, qty)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🎲 Билеты куплены", color=0x2ECC71,
+                description=(f"Билетов: **{rec['qty']}**\n"
+                             f"Потрачено: **{fmt(rec['cost'])}**\n"
+                             f"Комиссия в казну: {fmt(rec['fee'])}\n"
+                             f"Твои билеты: **{rec['your_tickets']}**\n"
+                             f"Призовой фонд: **{fmt(rec['pot'])}**"))
+            e.set_footer(text="Победитель определяется среди всех билетов")
+            return await ctx.send(embed=e)
+        if sub in ("розыгрыш", "тираж", "draw"):
+            if not can_use(self.eco, ctx.author, "лотерея.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к розыгрышу лотереи.")))
+            try:
+                rec = civic.lottery_draw(self.eco, gid)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🎲 Лотерея разыграна", color=0xF1C40F,
+                description=(f"Победитель: <@{rec['winner']}>\n"
+                             f"Выигрыш: **{fmt(rec['amount'])}**\n"
+                             f"Билетов в тираже: **{rec['tickets']}**")))
+        info = civic.lottery_info(self.eco, gid, ctx.author.id)
+        lines = [f"Тираж: **#{info['round']}**",
+                 f"Призовой фонд: **{fmt(info['pot'])}**",
+                 f"Билет: **{fmt(info['price'])}** · "
+                 f"комиссия **{info['fee']:g}%**",
+                 f"Участников: **{info['participants']}** · "
+                 f"билетов: **{info['total_tickets']}**",
+                 f"Твои билеты: **{info['your_tickets']}**"]
+        if info["last"]:
+            last = info["last"]
+            lines.append(f"\nПрошлый тираж: <@{last.get('winner')}> — "
+                         f"**{fmt(last.get('amount', 0))}**")
+        lines.append("\n`!лотерея купить [кол-во]` — купить билеты")
+        if can_use(self.eco, ctx.author, "лотерея.управление"):
+            lines.append("`!лотерея розыгрыш` — провести тираж")
+        e = discord.Embed(title="🎲 Лотерея", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Комиссия уходит в госбюджет")
+        await ctx.send(embed=e)
+
+    @commands.command(name="выборы", aliases=["elections"])
+    async def elections(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        if not ctx.guild:
+            return await ctx.send(embed=to_embed(err(
+                "Выборы работают только на сервере.")))
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("старт", "start", "начать"):
+            if not can_use(self.eco, ctx.author, "выборы.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению выборами.")))
+            words = rest.split()
+            days = words[0] if words and words[0].isdigit() else "3"
+            mentions = ctx.message.role_mentions
+            role_id = mentions[0].id if mentions else 0
+            try:
+                rec = civic.election_start(self.eco, gid, days, role_id)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            role_text = (self._role_mentions(ctx.guild, [rec["role"]])
+                         if rec["role"] else "без роли")
+            return await ctx.send(embed=discord.Embed(
+                title="🗳 Выборы начались", color=0x2ECC71,
+                description=(f"Длительность: **{rec['days']} дн.**\n"
+                             f"Приз: {role_text}\n\n"
+                             "Кандидаты: `!выборы выдвинуться`\n"
+                             "Голос: `!выборы голос @человек`\n"
+                             "Итоги: `!выборы`")))
+        if sub in ("стоп", "stop", "завершить"):
+            if not can_use(self.eco, ctx.author, "выборы.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению выборами.")))
+            try:
+                result = civic.election_finish(self.eco, gid)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            role = await self._apply_election_role(ctx.guild, result)
+            return await ctx.send(embed=self._election_result_embed(
+                result, role))
+        if sub in ("роль", "role"):
+            if not can_use(self.eco, ctx.author, "выборы.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к управлению выборами.")))
+            mentions = ctx.message.role_mentions
+            if rest.casefold() in ("сброс", "reset", "0", "авто", "auto"):
+                role_id = 0
+            elif mentions:
+                role_id = mentions[0].id
+            elif rest.isdigit():
+                role_id = int(rest)
+            else:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!выборы роль @роль|сброс`")))
+            role_id = civic.election_set_role(self.eco, gid, role_id)
+            role_text = (self._role_mentions(ctx.guild, [role_id])
+                         if role_id else "без роли")
+            return await ctx.send(embed=discord.Embed(
+                title="🗳 Приз выборов", color=0x2ECC71,
+                description=f"Победитель получит: **{role_text}**"))
+        if sub in ("выдвинуться", "join", "кандидат"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Участие в выборах недоступно.")))
+            party = self.eco.party_of(gid, ctx.author.id)
+            try:
+                rec = civic.election_join(
+                    self.eco, gid, ctx.author.id,
+                    name=getattr(ctx.author, "display_name", ""),
+                    party=party.get("name", "") if party else "")
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            party_text = f"\nПартия: **{rec['party']}**" if rec["party"] else ""
+            return await ctx.send(embed=discord.Embed(
+                title="🗳 Ты кандидат", color=0x2ECC71,
+                description=(f"<@{rec['uid']}> зарегистрирован{party_text}\n\n"
+                             "Агитируй: `!выборы голос @ты`")))
+        if sub in ("голос", "голосовать", "vote"):
+            target = ctx.message.mentions[0] if ctx.message.mentions else None
+            words = [w for w in rest.split() if not w.startswith("<@")]
+            if target is None and words and words[0].isdigit():
+                target = await get_member(ctx.guild, int(words[0]))
+            if target is None:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!выборы голос @кандидат`")))
+            try:
+                rec = civic.election_vote(
+                    self.eco, gid, ctx.author.id, target.id)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return await ctx.send(embed=discord.Embed(
+                title="🗳 Голос учтён", color=0x2ECC71,
+                description=(f"Кандидат: <@{rec['candidate']}>\n"
+                             f"У него голосов: **{rec['votes']}**\n"
+                             f"Всего проголосовало: **{rec['total_votes']}**")))
+        # статус / итоги
+        finished = civic.election_auto_finish(self.eco, gid)
+        if finished:
+            role = await self._apply_election_role(ctx.guild, finished)
+            return await ctx.send(embed=self._election_result_embed(
+                finished, role))
+        status = civic.election_status(self.eco, gid)
+        if not status["active"]:
+            last = status["last"]
+            if last:
+                return await ctx.send(embed=self._election_result_embed(
+                    last, None, finished=True))
+            return await ctx.send(embed=discord.Embed(
+                title="🗳 Выборы", color=0xF1C40F,
+                description=("Сейчас выборов нет.\n\n"
+                             "Запуск: `!выборы старт <дней> [@роль]`\n"
+                             "Кандидаты: `!выборы выдвинуться`\n"
+                             "Голос: `!выборы голос @человек`")))
+        lines = [f"До конца: **{fmt_wait(status['left'])}**",
+                 f"Приз: " + (self._role_mentions(ctx.guild, [status["role"]])
+                              if status["role"] else "без роли"),
+                 f"Голосов: **{status['total_votes']}**", ""]
+        if status["candidates"]:
+            for i, row in enumerate(status["candidates"][:10], 1):
+                party = f" · {row['party']}" if row["party"] else ""
+                lines.append(f"**{i}.** <@{row['uid']}> — "
+                             f"**{row['votes']}** голосов{party}")
+        else:
+            lines.append("Кандидатов пока нет.")
+        lines.append("\n`!выборы выдвинуться` · `!выборы голос @человек`")
+        if can_use(self.eco, ctx.author, "выборы.управление"):
+            lines.append("`!выборы стоп` — завершить досрочно")
+        e = discord.Embed(title="🗳 Выборы", color=0x2ECC71,
+                          description="\n".join(lines))
+        e.set_footer(text="Один участник — один голос · можно переголосовать")
+        await ctx.send(embed=e)
+
+    def _election_result_embed(self, result, role=None, finished=False):
+        winner = str(result.get("winner") or "")
+        lines = []
+        if winner:
+            lines.append(f"Победитель: <@{winner}>")
+        else:
+            lines.append("Победитель не определён: не было голосов.")
+        if role:
+            lines.append(f"Роль: **{role.mention}**")
+        elif result.get("role"):
+            lines.append(f"Роль: <@&{result['role']}>")
+        rows = result.get("candidates") or []
+        if rows:
+            lines.append("\n**Результаты**")
+            for row in rows[:10]:
+                lines.append(f"• <@{row['uid']}> — **{row['votes']}**")
+        e = discord.Embed(
+            title=("🗳 Итоги выборов" if finished or not result.get("active")
+                   else "🗳 Выборы завершены"),
+            color=0xF1C40F, description="\n".join(lines))
+        e.set_footer(text=f"Тираж выборов #{result.get('round', 0)}")
+        return e
+
+    @commands.command(name="дивиденды", aliases=["дивиденд", "div"])
+    async def dividends(self, ctx, *, args: str = ""):
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("выплатить", "pay", "выплата"):
+            text = rest
+        else:
+            text = args.strip()
+        words = text.split()
+        if not words:
+            return await ctx.send(embed=to_embed(err(
+                "Использование: `!дивиденды <ID> [сумма]`\n"
+                "Выплата: `!дивиденды выплатить <ID> <сумма>`")))
+        key = words[0]
+        try:
+            company = business.require(self.eco, key)
+        except business.BusinessError as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        if not (is_regulator(ctx.author, self.eco)
+                or str(ctx.author.id) == str(company.get("owner") or "")):
+            return await ctx.send(embed=to_embed(err(
+                "⛔ Дивиденды выплачивает владелец компании или регулятор.")))
+        amount_text = words[1] if len(words) > 1 else ""
+        if not amount_text:
+            e = discord.Embed(
+                title=f"💰 Дивиденды · {company['name']}",
+                color=0xF1C40F,
+                description=(f"Капитал компании: **{fmt(company['capital'])}**\n"
+                             f"Всего акций: **{num(company['total']):g}** · "
+                             f"в обращении: **{num(company['held']):g}**\n"
+                             f"Последняя выплата: **{fmt(company['div'])}**\n\n"
+                             "`!дивиденды выплатить <ID> <сумма>`\n"
+                             "Сумма делится между владельцем и акционерами "
+                             "пропорционально долям."))
+            e.set_footer(text="Выплата уменьшает капитал компании")
+            return await ctx.send(embed=e)
+        try:
+            amount = parse_amount(amount_text)
+            if amount is None:
+                raise ValueError("Укажи точную сумму.")
+            rec = market.pay_dividends(
+                self.eco, company["key"], amount, actor=ctx.author.id)
+        except (business.BusinessError, ValueError, WalletError) as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
+        lines = [f"Компания: **{rec['company']['name']}**",
+                 f"Выплачено: **{fmt(rec['amount'])}**",
+                 f"Получателей: **{rec['recipients']}**", ""]
+        for row in rec["payouts"][:10]:
+            lines.append(f"• <@{row['uid']}> — **{fmt(row['amount'])}**")
+        e = discord.Embed(title="💰 Дивиденды выплачены", color=0x2ECC71,
+                          description="\n".join(lines))
+        e.set_footer(text="Капитал компании уменьшился на сумму выплаты")
+        await ctx.send(embed=e)
+
+    @commands.command(name="кредит", aliases=["займ", "loan"])
+    async def credit(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("взять", "take", "получить"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Кредиты недоступны.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!кредит взять <сумма>`")))
+            try:
+                amount = parse_amount(rest)
+                if amount is None:
+                    raise ValueError("Укажи точную сумму кредита.")
+                rec = self.eco.take_loan(ctx.author.id, amount, gid)
+            except (WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="💳 Кредит выдан", color=0x2ECC71,
+                description=(f"Получено: **{fmt(rec['amount'])}**\n"
+                             f"Ставка: **{rec['rate']:g}%**\n"
+                             f"К возврату: **{fmt(rec['debt'])}**\n"
+                             f"Наличные: **{fmt(rec['cash'])}**\n\n"
+                             "Погашение: `!кредит погасить <сумма|все>`"))
+            e.set_footer(text="Кредит выдаётся только клиентам банка")
+            return await ctx.send(embed=e)
+        if sub in ("погасить", "оплатить", "repay", "вернуть"):
+            try:
+                amount = parse_amount(rest) if rest else None
+                rec = self.eco.repay_loan(ctx.author.id, amount, gid)
+            except (WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="💳 Платёж по кредиту", color=0x2ECC71,
+                description=(f"Списано: **{fmt(rec['paid'])}**\n"
+                             f"Остаток долга: **{fmt(rec['left'])}**\n"
+                             f"Наличные: {fmt(rec['cash'])} · "
+                             f"счёт: {fmt(rec['bank'])}"))
+            e.set_footer(text=("Кредит полностью погашен ✅" if rec["closed"]
+                               else "Деньги ушли в госбюджет"))
+            return await ctx.send(embed=e)
+        loan = self.eco.loan_info(ctx.author.id)
+        rate = self.eco.setting(gid, "кредит.ставка")
+        limit = self.eco.setting(gid, "кредит.лимит")
+        if loan:
+            lines = [f"Выдано: **{fmt(loan['principal'])}**",
+                     f"Ставка: **{loan['rate']:g}%**",
+                     f"Остаток долга: **{fmt(loan['debt'])}**",
+                     f"Уже выплачено: **{fmt(loan['paid'])}**",
+                     "",
+                     "`!кредит погасить <сумма|все>` — внести платёж"]
+        else:
+            lines = [f"Кредит до **{fmt(limit)}** под **{rate:g}%**.",
+                     "Кредит выдаётся наличными и только клиентам банка.",
+                     "",
+                     "`!кредит взять <сумма>` — получить кредит",
+                     "`!кредит погасить <сумма|все>` — погасить"]
+        e = discord.Embed(title="💳 Кредит", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Проценты и тело кредита уходят в госбюджет")
+        await ctx.send(embed=e)
+
+    @commands.command(name="вклад", aliases=["депозит", "deposit"])
+    async def deposit(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("открыть", "open", "создать"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Вклады недоступны.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!вклад открыть <сумма>`")))
+            try:
+                amount = parse_amount(rest)
+                if amount is None:
+                    raise ValueError("Укажи точную сумму вклада.")
+                rec = self.eco.open_deposit(ctx.author.id, amount, gid)
+            except (WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🏦 Вклад открыт", color=0x2ECC71,
+                description=(f"Сумма: **{fmt(rec['amount'])}**\n"
+                             f"Ставка: **{rec['rate']:g}% в сутки**\n"
+                             f"Примерно за сутки: **{fmt(rec['daily'])}**\n"
+                             f"💵 наличные: {fmt(rec['cash'])} · "
+                             f"🏦 счёт: {fmt(rec['bank'])}\n"
+                             f"Остаток: {fmt(rec['cash_left'])} / "
+                             f"{fmt(rec['bank_left'])}"))
+            e.set_footer(text="Проценты начисляются раз в полные сутки")
+            return await ctx.send(embed=e)
+        if sub in ("пополнить", "добавить", "topup"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Пополнение вклада недоступно.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!вклад пополнить <сумма>`")))
+            try:
+                amount = parse_amount(rest)
+                if amount is None:
+                    raise ValueError("Укажи точную сумму пополнения.")
+                rec = self.eco.topup_deposit(ctx.author.id, amount, gid)
+            except (WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🏦 Вклад пополнен", color=0x2ECC71,
+                description=(f"Добавлено: **{fmt(rec['amount'])}**\n"
+                             f"Всего на вкладе: **{fmt(rec['total'])}**\n"
+                             f"За сутки: **{fmt(rec['daily'])}**"))
+            e.set_footer(text="Закрыть вклад: !вклад закрыть")
+            return await ctx.send(embed=e)
+        if sub in ("закрыть", "снять", "close"):
+            try:
+                rec = self.eco.close_deposit(ctx.author.id)
+            except (WalletError, ValueError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🏦 Вклад закрыт", color=0x2ECC71,
+                description=(f"Получено: **{fmt(rec['amount'])}**\n"
+                             f"Из них проценты: **{fmt(rec['interest'])}**\n"
+                             f"Наличные: **{fmt(rec['cash'])}**"))
+            e.set_footer(text="Деньги зачислены наличными")
+            return await ctx.send(embed=e)
+        info = self.eco.deposit_info(ctx.author.id)
+        rate = self.eco.setting(gid, "вклад.ставка")
+        limit = self.eco.setting(gid, "вклад.максимум")
+        if info:
+            lines = [f"На вкладе: **{fmt(info['amount'])}**",
+                     f"Ставка: **{info['rate']:g}% в сутки**",
+                     f"Начислено процентов: **{fmt(info['interest'])}**",
+                     f"Примерно за сутки: **{fmt(info['daily'])}**",
+                     "",
+                     "`!вклад пополнить <сумма>` · `!вклад закрыть`"]
+        else:
+            lines = [f"Вклады принимаются до **{fmt(limit)}** "
+                     f"под **{rate:g}% в сутки**.",
+                     "",
+                     "`!вклад открыть <сумма>` — открыть вклад",
+                     "`!вклад пополнить <сумма>` — добавить",
+                     "`!вклад закрыть` — снять всё с процентами"]
+        e = discord.Embed(title="🏦 Вклад", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Проценты начисляются за каждые полные 24 часа")
+        await ctx.send(embed=e)
+
+    async def _auction_role(self, guild, role_id):
+        if not guild or not role_id:
+            return None
+        role = guild.get_role(role_id)
+        if role is None:
+            try:
+                role = await guild.fetch_role(role_id)
+            except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+                return None
+        return role
+
+    @staticmethod
+    def _role_assignable(guild, role):
+        if role is None:
+            return False
+        me = getattr(guild, "me", None)
+        top = getattr(me, "top_role", None) if me is not None else None
+        if top is None:
+            return True
+        try:
+            return role < top
+        except TypeError:
+            return (getattr(role, "position", 0)
+                    < getattr(top, "position", 0))
+
+    async def _auction_finish(self, guild, gid, ref, force=False,
+                              announce=True, channel=None):
+        lot = civic.auction_lot(self.eco, gid, ref)
+        if not lot:
+            raise civic.CivicError("Лот не найден.")
+        role = await self._auction_role(guild, lot["role"])
+        role_exists = (not lot["role"]
+                       or (role is not None
+                           and self._role_assignable(guild, role)))
+        result = civic.auction_settle(self.eco, gid, lot["id"],
+                                      role_exists=role_exists, force=force)
+        added = False
+        if (result["winner"] and role and not result["refunded"]
+                and guild):
+            member = await get_member(guild, result["winner"])
+            if member and not member.get_role(role.id):
+                try:
+                    await member.add_roles(role, reason="экономика: аукцион")
+                    added = True
+                except (discord.HTTPException, discord.Forbidden):
+                    added = False
+        if announce:
+            e = self._auction_result_embed(result, role, added)
+            await self._auction_send(channel, e)
+        return result
+
+    async def _auction_send(self, channel, embed):
+        if not channel:
+            return
+        try:
+            await channel.send(embed=embed)
+        except (discord.HTTPException, discord.Forbidden):
+            pass
+
+    def _auction_result_embed(self, result, role=None, added=False):
+        lot = result["lot"]
+        lines = [f"Лот: **{lot['name']}** (`{lot['id']}`)"]
+        if result["cancelled"]:
+            lines.append("Лот отменён, ставки возвращены.")
+        elif result["refunded"]:
+            lines.append("Роль не найдена — ставка возвращена участнику.")
+        elif result["winner"]:
+            lines.append(f"Победитель: <@{result['winner']}>")
+            lines.append(f"Итоговая ставка: **{fmt(result['amount'])}**")
+            if role:
+                lines.append(f"Роль: **{role.mention}**"
+                             + (" выдана." if added else " (выдать вручную)"))
+        else:
+            lines.append("Ставок не было — лот закрыт без победителя.")
+        e = discord.Embed(title="🔨 Итоги аукциона", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Деньги победителя уходят в госбюджет")
+        return e
+
+    @commands.command(name="аукцион", aliases=["аук", "auction"])
+    async def auction(self, ctx, *, args: str = ""):
+        if not ctx.guild:
+            return await ctx.send(embed=to_embed(err(
+                "Аукцион работает только на сервере.")))
+        gid = ctx.guild.id
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("лот", "создать", "add"):
+            if not can_use(self.eco, ctx.author, "аукцион.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к созданию лотов.")))
+            words = [w for w in rest.split() if not w.startswith("<@&")]
+            if len(words) < 2:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!аукцион лот <цена> <название> "
+                    "[@роль] [дней]`")))
+            days = None
+            if len(words) >= 3 and words[-1].isdigit() \
+                    and 1 <= int(words[-1]) <= 30:
+                days = int(words.pop())
+            try:
+                mentions = ctx.message.role_mentions
+                lot = civic.auction_create(
+                    self.eco, gid, " ".join(words[1:]), words[0],
+                    role_id=mentions[0].id if mentions else 0,
+                    days=days, by=ctx.author.id)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            role_text = (self._role_mentions(ctx.guild, [lot["role"]])
+                         if lot["role"] else "без роли")
+            return await ctx.send(embed=discord.Embed(
+                title="🔨 Лот создан", color=0x2ECC71,
+                description=(f"**{lot['name']}** · ID `{lot['id']}`\n"
+                             f"Старт: **{fmt(lot['start'])}**\n"
+                             f"Роль: {role_text}\n"
+                             f"До: <t:{int(lot['ends'])}:f>\n\n"
+                             f"Ставка: `!аукцион ставка {lot['id']} <сумма>`")))
+        if sub in ("ставка", "bid", "сделать"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Ставки недоступны.")))
+            words = rest.split()
+            if len(words) < 2:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!аукцион ставка <лот> <сумма>`")))
+            try:
+                amount = parse_amount(words[-1])
+                if amount is None:
+                    raise ValueError("Укажи точную сумму ставки.")
+                rec = civic.auction_bid(
+                    self.eco, gid, ctx.author.id, words[0], amount)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🔨 Ставка принята", color=0x2ECC71,
+                description=(f"Лот: **{rec['lot']['name']}**\n"
+                             f"Твоя ставка: **{fmt(rec['amount'])}**\n"
+                             f"Списано сейчас: **{fmt(rec['need'])}**"))
+            if rec["refunded"]:
+                e.description += (f"\nПредыдущему лидеру возвращено: "
+                                  f"**{fmt(rec['refunded'])}**")
+            e.set_footer(text="Средства лидера удерживаются до итогов")
+            return await ctx.send(embed=e)
+        if sub in ("итоги", "завершить", "settle", "finish"):
+            if not can_use(self.eco, ctx.author, "аукцион.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к завершению аукциона.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!аукцион итоги <лот>`")))
+            try:
+                await self._auction_finish(ctx.guild, gid, rest, force=True,
+                                           channel=ctx.channel)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            return
+        if sub in ("отмена", "отменить", "cancel"):
+            if not can_use(self.eco, ctx.author, "аукцион.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к отмене аукциона.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!аукцион отмена <лот>`")))
+            try:
+                result = civic.auction_cancel(self.eco, gid, rest)
+            except (ValueError, WalletError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🔨 Лот отменён", color=0xE74C3C,
+                description=(f"**{result['lot']['name']}**\n"
+                             f"Возвращено: **{fmt(result['refunded'])}**"))
+            return await ctx.send(embed=e)
+        settled = []
+        for lot in civic.auction_expired(self.eco, gid):
+            try:
+                settled.append(await self._auction_finish(
+                    ctx.guild, gid, lot["id"], announce=False))
+            except (ValueError, WalletError):
+                continue
+        lots = civic.auction_lots(self.eco, gid)
+        lines = []
+        for lot in lots[:15]:
+            role = (self._role_mentions(ctx.guild, [lot["role"]])
+                    if lot["role"] else "без роли")
+            if lot["active"]:
+                left = max(0, int(lot["ends"] - time.time()))
+                lines.append(f"`{lot['id']}` **{lot['name']}** — "
+                             f"ставка **{fmt(lot['top'])}** · {role}\n"
+                             f"　до конца: {fmt_wait(left)}")
+            elif lot.get("winner"):
+                lines.append(f"`{lot['id']}` ~~{lot['name']}~~ — "
+                             f"победитель <@{lot['winner']}> "
+                             f"({fmt(lot['final'])})")
+        if not lines:
+            lines.append("Лотов пока нет.")
+        if can_use(self.eco, ctx.author, "аукцион.управление"):
+            lines.append("\n`!аукцион лот <цена> <название> [@роль] [дней]`")
+            lines.append("`!аукцион итоги <лот>` · "
+                         "`!аукцион отмена <лот>`")
+        lines.append("\n`!аукцион ставка <лот> <сумма>` — участвовать")
+        e = discord.Embed(title="🔨 Аукцион", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Средства лидера удерживаются до итогов")
+        await ctx.send(embed=e)
+        for result in settled:
+            role = await self._auction_role(ctx.guild, result["role"])
+            await self._auction_send(
+                ctx.channel, self._auction_result_embed(result, role))
+
+    @commands.command(name="событие", aliases=["события", "event", "events"])
+    async def event_cmd(self, ctx, *, args: str = ""):
+        gid = ctx.guild.id if ctx.guild else 0
+        parts = args.split(maxsplit=1)
+        sub = parts[0].casefold().replace("ё", "е") if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("старт", "start", "начать"):
+            if not can_use(self.eco, ctx.author, "событие.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к запуску событий.")))
+            words = rest.split()
+            key = words[0] if words else None
+            hours = None
+            if words:
+                for word in words[1:]:
+                    if word.isdigit():
+                        hours = int(word)
+                        break
+            try:
+                active = events.start(self.eco, gid, key=key, hours=hours,
+                                      by=ctx.author.id)
+            except (ValueError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            e = discord.Embed(
+                title="🎲 Событие началось", color=0x2ECC71,
+                description=(f"**{active['name']}**\n{active['desc']}\n\n"
+                             f"Длительность: **{active['hours']} ч**\n"
+                             f"Зарплата: **×{active['salary']:g}** · "
+                             f"магазин: **×{active['shop']:g}** · "
+                             f"налоги: **×{active['tax']:g}**"))
+            e.set_footer(text="Остановить: !событие стоп")
+            return await ctx.send(embed=e)
+        if sub in ("стоп", "stop", "завершить"):
+            if not can_use(self.eco, ctx.author, "событие.управление"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к остановке событий.")))
+            stopped = events.stop(self.eco, gid)
+            if not stopped:
+                return await ctx.send(embed=to_embed(err(
+                    "Сейчас нет активного события.")))
+            return await ctx.send(embed=discord.Embed(
+                title="🎲 Событие остановлено", color=0xE74C3C,
+                description=f"**{stopped['name']}** завершено."))
+        status = events.status(self.eco, gid)
+        active = status["active"]
+        lines = []
+        if active:
+            lines.append(f"**{active['name']}**\n{active['desc']}\n")
+            lines.append(f"Осталось: **{fmt_wait(status['left'])}**")
+            lines.append(f"💼 Зарплата: **×{active['salary']:g}** · "
+                         f"🛒 Магазин: **×{active['shop']:g}** · "
+                         f"🏛 Налоги: **×{active['tax']:g}**")
+        else:
+            lines.append("Сейчас событие не идёт. Экономика работает "
+                         "по обычным правилам.")
+        if status["history"]:
+            lines.append("\n**Последние события**")
+            for row in reversed(status["history"][-3:]):
+                lines.append(f"• {row.get('name', '')} — "
+                             f"{row.get('reason', '')}")
+        if can_use(self.eco, ctx.author, "событие.управление"):
+            lines.append("\n`!событие старт [ключ] [часы]` — запустить")
+            lines.append("`!событие стоп` — остановить")
+            keys = ", ".join(item["key"] for item in events.TEMPLATES)
+            lines.append(f"Ключи: `{keys}` (без ключа — случайное)")
+        e = discord.Embed(title="🎲 Экономические события", color=0xF1C40F,
+                          description="\n".join(lines))
+        e.set_footer(text="Событие действует только на этом сервере")
+        await ctx.send(embed=e)
 
     @commands.command(name="партия", aliases=["партии", "парт", "party", "parties"])
     async def party(self, ctx, *, args: str = ""):

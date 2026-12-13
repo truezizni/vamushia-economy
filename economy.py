@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import settings
+import events
 
 RP_POP = 135_800_000
 RP_WORK = 68_010_000
@@ -35,6 +36,8 @@ PPL = {
     "foreign": 0, "borrow": 0, "tracked": 0,
 }
 RESIDENCE_PRICE = 50_000
+JOBS = ("курьер", "грузчик", "продавец", "официант", "водитель",
+        "охранник", "механик", "программист", "журналист", "врач")
 RP_KEYS = {
     "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
     "sync": "sync", "gdp": "rp_gdp", "money": "rp_m2", "priv": "rp_priv",
@@ -153,6 +156,12 @@ class Economy:
                   "regulation": {"guilds": {}}, "grants": [],
                   "settings": {"guilds": {}}, "command_cooldowns": {},
                   "parties": {"guilds": {}, "log": []}, "emissions": [],
+                  "transfers": [], "jobs": [], "bonuses": [], "taxes": [],
+                  "daily": {}, "shop": {"guilds": {}},
+                  "lottery": {"guilds": {}}, "elections": {"guilds": {}},
+                  "dividend_log": [], "loans": {}, "deposits": {},
+                  "loan_log": [], "deposit_log": [],
+                  "auction": {"guilds": {}}, "events": {"guilds": {}},
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
@@ -161,13 +170,24 @@ class Economy:
             for k in ("companies", "rich", "pop", "legacy", "accounts", "arrest_log",
                       "portfolios", "licenses", "market", "theft", "residence",
                       "regulation", "grants", "settings", "command_cooldowns",
-                      "parties", "emissions"):
+                      "parties", "emissions", "transfers", "jobs", "bonuses",
+                      "taxes", "daily", "shop", "lottery", "elections",
+                      "dividend_log", "loans", "deposits", "loan_log",
+                      "deposit_log", "auction", "events"):
                 if k in raw:
                     self.d[k] = raw[k]
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self.d, ensure_ascii=False, indent=1), "utf-8")
+
+    def _push_log(self, key, entry, limit=500):
+        log = self.d.get(key)
+        if not isinstance(log, list):
+            log = []
+            self.d[key] = log
+        log.append(entry)
+        del log[:-max(1, int(limit))]
 
     # ---------- обновление ----------
     def refresh_companies(self):
@@ -1149,6 +1169,409 @@ class Economy:
         self.save()
         self.refresh_people()
         return {"amount": amt, "cash": acc["cash"], "uid": str(uid)}
+
+    # ---------- переводы, работа, бонусы, налоги ----------
+    def transfer(self, sender, target, amount, guild_id=0):
+        sender, target = str(sender), str(target)
+        if sender == target:
+            raise WalletError("Нельзя перевести деньги самому себе.")
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        acc = self.get_account(sender)
+        available = num(acc["cash"]) + num(acc["bank"])
+        pct = num(self.setting(guild_id, "перевод.комиссия"))
+        fee = round(amt * pct / 100)
+        total = amt + fee
+        if available < total:
+            raise InsufficientFunds(available)
+        take_cash = min(num(acc["cash"]), total)
+        acc["cash"] = num(acc["cash"]) - take_cash
+        acc["bank"] = num(acc["bank"]) - (total - take_cash)
+        dst = self.get_account(target)
+        dst["cash"] = num(dst["cash"]) + amt
+        if fee:
+            self._credit_gov(fee)
+        self._push_log("transfers", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "from": sender, "to": target, "amount": amt, "fee": fee,
+            "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "fee": fee, "total": total,
+                "cash": take_cash, "bank": total - take_cash,
+                "cash_left": acc["cash"], "bank_left": acc["bank"],
+                "target_cash": dst["cash"]}
+
+    def work(self, uid, guild_id=0):
+        salary = round(num(self.setting(guild_id, "работа.зарплата"))
+                       * events.salary_mult(self, guild_id))
+        profession = random.choice(JOBS)
+        acc = self.get_account(uid)
+        acc["cash"] = num(acc["cash"]) + salary
+        self._push_log("jobs", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": str(uid), "profession": profession, "amount": salary,
+            "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"profession": profession, "salary": salary,
+                "cash": num(acc["cash"])}
+
+    def claim_bonus(self, uid, guild_id=0):
+        uid = str(uid)
+        base = round(num(self.setting(guild_id, "бонус.сумма")))
+        daily = self.d.setdefault("daily", {})
+        if not isinstance(daily, dict):
+            daily = {}
+            self.d["daily"] = daily
+        raw = daily.get(uid)
+        last_ts = 0.0
+        streak = 0
+        if isinstance(raw, dict):
+            last_ts = num(raw.get("ts"))
+            streak = int(num(raw.get("streak")))
+        elif isinstance(raw, (int, float)):
+            last_ts = num(raw)
+        now = time.time()
+        wait = 24 * 3600 - (now - last_ts)
+        if last_ts and wait > 0:
+            raise WalletError(
+                f"Бонус уже получен. Следующий через {fmt_wait(wait)}.")
+        streak = streak + 1 if last_ts and now - last_ts <= 48 * 3600 else 1
+        mult = min(1 + 0.1 * (streak - 1), 2.0)
+        amount = round(base * mult)
+        acc = self.get_account(uid)
+        acc["cash"] = num(acc["cash"]) + amount
+        daily[uid] = {"ts": now, "streak": streak}
+        self._push_log("bonuses", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": uid, "amount": amount, "streak": streak,
+            "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"amount": amount, "base": base, "streak": streak,
+                "multiplier": round(mult, 2), "cash": acc["cash"]}
+
+    def collect_tax(self, guild_id=0, admin=None, rate=None, threshold=None):
+        if rate is None:
+            rate = self.setting(guild_id, "налог.ставка")
+        else:
+            rate = settings.coerce_value("налог.ставка", rate)
+        if threshold is None:
+            threshold = self.setting(guild_id, "налог.порог")
+        else:
+            threshold = settings.coerce_value("налог.порог", threshold)
+        rate = num(rate)
+        threshold = num(threshold)
+        rate = rate * events.tax_mult(self, guild_id)
+        if rate <= 0:
+            raise ValueError(
+                "Ставка налога 0%. Задай: `!налог ставка <процент>`.")
+        ids = {str(k) for k in self.d.get("accounts", {})}
+        for row in self.d.get("rich", []):
+            if isinstance(row, dict) and row.get("id") is not None:
+                ids.add(str(row["id"]))
+        total = 0
+        payers = 0
+        details = []
+        for uid in ids:
+            acc = self.get_account(uid)
+            base = max(0.0, num(acc["cash"]) + num(acc["bank"]) - threshold)
+            tax = round(base * rate / 100)
+            if tax <= 0:
+                continue
+            take_cash = min(num(acc["cash"]), tax)
+            acc["cash"] = num(acc["cash"]) - take_cash
+            acc["bank"] = num(acc["bank"]) - (tax - take_cash)
+            total += tax
+            payers += 1
+            details.append({"uid": uid, "amount": tax})
+        details.sort(key=lambda row: row["amount"], reverse=True)
+        if total:
+            self._credit_gov(total)
+            self._push_log("taxes", {
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "admin": str(admin or ""), "rate": rate,
+                "threshold": threshold, "total": total, "payers": payers,
+                "guild": str(guild_id or 0),
+            })
+            self.save()
+            self.refresh_people()
+        return {"total": total, "payers": payers, "rate": rate,
+                "threshold": threshold, "details": details}
+
+    # ---------- кредиты и вклады ----------
+    def _loan_state(self):
+        loans = self.d.get("loans")
+        if not isinstance(loans, dict):
+            loans = {}
+            self.d["loans"] = loans
+        return loans
+
+    def loan_info(self, uid):
+        raw = self._loan_state().get(str(uid))
+        if not isinstance(raw, dict):
+            return None
+        debt = max(0.0, num(raw.get("debt")))
+        if debt <= 0:
+            return None
+        return {"principal": num(raw.get("principal")),
+                "rate": num(raw.get("rate")), "debt": debt,
+                "paid": num(raw.get("paid")),
+                "taken": num(raw.get("taken")),
+                "limit": num(raw.get("limit"))}
+
+    def take_loan(self, uid, amount, guild_id=0):
+        uid = str(uid)
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма кредита должна быть больше нуля.")
+        limit = round(num(self.setting(guild_id, "кредит.лимит")))
+        if amt > limit:
+            raise WalletError(f"Максимальный кредит — {fmt(limit)}.")
+        current = self.loan_info(uid)
+        if current:
+            raise WalletError("Сначала погаси текущий кредит: осталось "
+                              f"{fmt(current['debt'])}.")
+        acc = self.get_account(uid)
+        if not acc["acct"]:
+            raise AccountError(
+                "Кредит выдаётся только клиентам банка. "
+                "Открой счёт: `!счёт открыть`.")
+        rate = num(self.setting(guild_id, "кредит.ставка"))
+        debt = round(amt * (1 + rate / 100))
+        acc["cash"] = num(acc["cash"]) + amt
+        self._loan_state()[uid] = {
+            "principal": amt, "rate": rate, "debt": debt, "paid": 0,
+            "limit": limit, "taken": time.time(),
+            "guild": str(guild_id or 0),
+        }
+        self._push_log("loan_log", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": uid, "action": "take", "amount": amt, "rate": rate,
+            "debt": debt, "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "rate": rate, "debt": debt,
+                "cash": num(acc["cash"]), "limit": limit}
+
+    def repay_loan(self, uid, amount=None, guild_id=0):
+        uid = str(uid)
+        loan = self.loan_info(uid)
+        if not loan:
+            raise WalletError("У тебя нет активного кредита.")
+        acc = self.get_account(uid)
+        available = num(acc["cash"]) + num(acc["bank"])
+        debt = loan["debt"]
+        pay = debt if amount is None else round(num(amount))
+        if pay <= 0:
+            raise ValueError("Сумма платежа должна быть больше нуля.")
+        pay = min(pay, debt)
+        if available < pay:
+            raise InsufficientFunds(available)
+        take_cash = min(num(acc["cash"]), pay)
+        acc["cash"] = num(acc["cash"]) - take_cash
+        acc["bank"] = num(acc["bank"]) - (pay - take_cash)
+        self._credit_gov(pay)
+        raw = self._loan_state()[uid]
+        raw["debt"] = max(0.0, debt - pay)
+        raw["paid"] = num(raw.get("paid")) + pay
+        closed = raw["debt"] <= 0
+        if closed:
+            self._loan_state().pop(uid, None)
+        self._push_log("loan_log", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": uid, "action": "repay", "amount": pay,
+            "left": 0 if closed else raw["debt"],
+            "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"paid": pay, "left": 0 if closed else raw["debt"],
+                "closed": closed, "cash": num(acc["cash"]),
+                "bank": num(acc["bank"]), "available": available}
+
+    def _deposit_state(self):
+        deposits = self.d.get("deposits")
+        if not isinstance(deposits, dict):
+            deposits = {}
+            self.d["deposits"] = deposits
+        return deposits
+
+    def _deposit_accrue(self, raw):
+        """Начисляет проценты за полные сутки. Возвращает сумму процентов."""
+        now = time.time()
+        last = num(raw.get("last")) or now
+        days = int((now - last) // 86400)
+        if days <= 0:
+            return 0
+        rate = num(raw.get("rate"))
+        interest = round(num(raw.get("amount")) * rate / 100 * days)
+        if interest > 0:
+            raw["amount"] = num(raw.get("amount")) + interest
+            raw["interest"] = num(raw.get("interest")) + interest
+            self._push_log("deposit_log", {
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "uid": str(raw.get("uid") or ""), "action": "interest",
+                "amount": interest, "days": days,
+            })
+        raw["last"] = last + days * 86400
+        return interest
+
+    def deposit_info(self, uid):
+        raw = self._deposit_state().get(str(uid))
+        if not isinstance(raw, dict):
+            return None
+        interest = self._deposit_accrue(raw)
+        if interest:
+            self.save()
+            self.refresh_people()
+        return {"amount": num(raw.get("amount")),
+                "rate": num(raw.get("rate")),
+                "interest": num(raw.get("interest")),
+                "opened": num(raw.get("opened")),
+                "daily": round(num(raw.get("amount")) * num(raw.get("rate")) / 100)}
+
+    def _deposit_take(self, acc, amount):
+        cash = num(acc["cash"])
+        bank = num(acc["bank"])
+        if cash + bank < amount:
+            raise InsufficientFunds(cash + bank)
+        take_cash = min(cash, amount)
+        acc["cash"] = cash - take_cash
+        acc["bank"] = bank - (amount - take_cash)
+        return take_cash, amount - take_cash
+
+    def open_deposit(self, uid, amount, guild_id=0):
+        uid = str(uid)
+        if self.deposit_info(uid):
+            raise WalletError("Вклад уже открыт — пополни его или закрой.")
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма вклада должна быть больше нуля.")
+        limit = round(num(self.setting(guild_id, "вклад.максимум")))
+        if amt > limit:
+            raise WalletError(f"Максимальный вклад — {fmt(limit)}.")
+        acc = self.get_account(uid)
+        take_cash, take_bank = self._deposit_take(acc, amt)
+        rate = num(self.setting(guild_id, "вклад.ставка"))
+        now = time.time()
+        self._deposit_state()[uid] = {
+            "uid": uid, "amount": amt, "rate": rate, "interest": 0,
+            "opened": now, "last": now, "guild": str(guild_id or 0),
+        }
+        self._push_log("deposit_log", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": uid, "action": "open", "amount": amt, "rate": rate,
+            "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "rate": rate, "cash": take_cash,
+                "bank": take_bank, "cash_left": num(acc["cash"]),
+                "bank_left": num(acc["bank"]),
+                "daily": round(amt * rate / 100)}
+
+    def topup_deposit(self, uid, amount, guild_id=0):
+        uid = str(uid)
+        raw = self._deposit_state().get(uid)
+        if not isinstance(raw, dict):
+            raise WalletError("Вклад не открыт. Сначала: `!вклад открыть <сумма>`.")
+        self._deposit_accrue(raw)
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма пополнения должна быть больше нуля.")
+        limit = round(num(self.setting(guild_id, "вклад.максимум")))
+        if num(raw.get("amount")) + amt > limit:
+            raise WalletError(f"Максимальный вклад — {fmt(limit)}.")
+        acc = self.get_account(uid)
+        take_cash, take_bank = self._deposit_take(acc, amt)
+        raw["amount"] = num(raw.get("amount")) + amt
+        self._push_log("deposit_log", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": uid, "action": "topup", "amount": amt,
+            "guild": str(guild_id or 0),
+        })
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "total": num(raw.get("amount")),
+                "cash": take_cash, "bank": take_bank,
+                "cash_left": num(acc["cash"]),
+                "bank_left": num(acc["bank"]),
+                "daily": round(num(raw.get("amount")) * num(raw.get("rate")) / 100)}
+
+    def close_deposit(self, uid):
+        uid = str(uid)
+        raw = self._deposit_state().get(uid)
+        if not isinstance(raw, dict):
+            raise WalletError("Вклад не открыт.")
+        self._deposit_accrue(raw)
+        amount = round(num(raw.get("amount")))
+        interest = num(raw.get("interest"))
+        acc = self.get_account(uid)
+        acc["cash"] = num(acc["cash"]) + amount
+        self._deposit_state().pop(uid, None)
+        self._push_log("deposit_log", {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "uid": uid, "action": "close", "amount": amount,
+            "interest": interest,
+        })
+        self.save()
+        self.refresh_people()
+        return {"amount": amount, "interest": interest,
+                "cash": num(acc["cash"])}
+
+    # ---------- рейтинги ----------
+    def _wealth_rows(self):
+        ids = {str(k) for k in self.d.get("accounts", {})}
+        for row in self.d.get("rich", []):
+            if isinstance(row, dict) and row.get("id") is not None:
+                ids.add(str(row["id"]))
+        rows = []
+        for uid in ids:
+            acc = self.get_account(uid)
+            cash = num(acc["cash"])
+            bank = num(acc["bank"])
+            rows.append({"uid": uid, "cash": cash, "bank": bank,
+                         "reserve": num(acc["reserve"]), "total": cash + bank})
+        rows.sort(key=lambda row: row["total"], reverse=True)
+        return rows
+
+    def top_wealth(self, limit=10, by="total"):
+        rows = self._wealth_rows()
+        key = "cash" if by == "cash" else "total"
+        rows.sort(key=lambda row: row[key], reverse=True)
+        return rows[:max(1, int(limit))]
+
+    def top_companies(self, limit=5):
+        rows = []
+        for raw in self.d.get("companies", []):
+            if not isinstance(raw, dict):
+                continue
+            total = num(raw.get("total", raw.get("shares")))
+            price = num(raw.get("price"))
+            rows.append({"key": str(raw.get("key") or ""),
+                         "name": str(raw.get("name") or raw.get("key") or ""),
+                         "owner": str(raw.get("owner") or ""),
+                         "capital": num(raw.get("capital")),
+                         "value": price * total})
+        rows.sort(key=lambda row: row["value"], reverse=True)
+        return rows[:max(1, int(limit))]
+
+    def top_parties(self, guild_id, limit=5):
+        rows = []
+        for party in self.party_list(guild_id):
+            rows.append({"id": str(party.get("id") or ""),
+                         "name": str(party.get("name") or ""),
+                         "owner": str(party.get("owner") or ""),
+                         "members": len(party.get("members", []))})
+        rows.sort(key=lambda row: row["members"], reverse=True)
+        return rows[:max(1, int(limit))]
 
     # ---------- расчёт ----------
     def metrics(self):
