@@ -111,6 +111,15 @@ class WorkBonusTaxTest(Base):
         self.assertEqual(self.eco.d["cfg"]["gov"], 95000)
         self.assertEqual(self.eco.spending_summary()["jobs"], 5000)
 
+    def test_work_does_not_grow_money_supply(self):
+        self.eco.refresh_people()
+        before = self.eco.metrics(GID)["money"]
+        self.eco.work(UID, GID)
+        self.eco.claim_bonus(UID, GID)
+        after = self.eco.metrics(GID)["money"]
+        self.assertAlmostEqual(after, before)
+        self.assertEqual(self.eco.treasury_balance(), 100000 - 2000 - 500)
+
     def test_bonus_streak_and_cooldown(self):
         self.eco.set_setting(GID, "бонус.сумма", 1000)
         rec = self.eco.claim_bonus(UID, GID)
