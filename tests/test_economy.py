@@ -55,12 +55,14 @@ class EconomyTest(unittest.TestCase):
     def test_pages(self):
         self.eco.refresh_companies()
         self.eco.refresh_people()
-        for page in range(8):
-            r = self.eco.render(page)
-            self.assertTrue(r["title"])
-            self.assertEqual(len(r["buttons"]), 2)
-            self.assertIn("id", r["buttons"][0])
-            self.assertEqual(r["buttons"][0]["style"], "SECONDARY")
+        r = self.eco.render(0)
+        self.assertTrue(r["title"])
+        self.assertEqual(r["buttons"], [])
+        text = r["description"]
+        for number in range(1, 8):
+            self.assertIn(f"**{number}.", text)
+        self.assertEqual(self.eco.render(7)["description"], text)
+        self.assertEqual(self.eco.handle("!цб 7")["description"], text)
 
     def test_rp(self):
         attr, value = self.eco.set_rp("gdp", "100")
@@ -100,21 +102,37 @@ class EconomyTest(unittest.TestCase):
             self.assertNotIn("M0", text)
             self.assertNotIn("M1", text)
             self.assertNotIn("M2", text)
-        self.assertIn("Деньги в экономике",
-                      self.eco.render(0)["description"])
+        self.assertIn("Денежная масса", self.eco.render(0)["description"])
 
     def test_dashboard_uses_guild_tax_rate(self):
         self.eco.set_setting(777, "налог.ставка", 10)
         self.eco.d["cfg"]["tax"] = 15
         text = self.eco.render(0, guild_id=777)["description"]
-        self.assertIn("налог 10%", text)
-        self.assertNotIn("налог 15%", text)
-        budget = self.eco.render(6, guild_id=777)["description"]
-        self.assertIn("ставка 10", budget)
+        self.assertIn("Налог: **10%**", text)
+        self.assertNotIn("Налог: **15%**", text)
         handled = self.eco.handle("!цб", guild_id=777)
-        self.assertIn("налог 10%", handled["description"])
+        self.assertIn("Налог: **10%**", handled["description"])
         button = self.eco.handle(component_id="gov_page_0", guild_id=777)
-        self.assertIn("налог 10%", button["description"])
+        self.assertIn("Налог: **10%**", button["description"])
+
+    def test_dashboard_role_check(self):
+        self.eco.set_work_roles(777, [111])
+        text = self.eco.render(0, guild_id=777, role_ids=[111])["description"]
+        self.assertIn("твой доступ: **✅ есть**", text)
+        text = self.eco.render(0, guild_id=777, role_ids=[222])["description"]
+        self.assertIn("твой доступ: **⛔ нет**", text)
+        self.eco.clear_work_roles(777)
+        text = self.eco.render(0, guild_id=777, role_ids=[])["description"]
+        self.assertIn("проверка не нужна", text)
+
+    def test_dashboard_uses_effective_salary(self):
+        self.eco.set_setting(777, "работа.зарплата", 1234)
+        text = self.eco.render(0, guild_id=777)["description"]
+        self.assertIn("Ставка `!работа`: **1 234 в.р.**", text)
+        self.eco.set_setting(777, "работа.минимум", 1000)
+        self.eco.set_setting(777, "работа.максимум", 1500)
+        text = self.eco.render(0, guild_id=777)["description"]
+        self.assertIn("Ставка `!работа`: **1 000–1 500 в.р.**", text)
 
     def test_deposits_do_not_change_money_supply(self):
         self.eco.refresh_people()
@@ -126,7 +144,8 @@ class EconomyTest(unittest.TestCase):
         self.eco.refresh_people()
         self.assertAlmostEqual(self.eco.metrics()["money"], before)
         self.assertEqual(self.eco.metrics()["deposits"], 100)
-        self.assertIn("Ср. зарплата", self.eco.render(6)["description"])
+        self.assertIn("Реальная средняя зарплата",
+                      self.eco.render(6)["description"])
 
     def test_treasury_emission_and_withdrawal(self):
         rec = self.eco.add_treasury(100000, admin="admin")
@@ -144,11 +163,78 @@ class EconomyTest(unittest.TestCase):
         self.assertEqual(history[1]["amount"], -40000)
         self.assertIn("60 000", self.eco.treasury_card()["description"])
         resp = self.eco.handle("!цб казна +5000", admin="admin")
-        self.assertIn("Эмиссия", resp["title"])
+        self.assertIn("Пополнение казны", resp["title"])
         self.assertEqual(self.eco.d["cfg"]["gov"], 65000)
         resp = self.eco.handle("!цб казна -5000", admin="admin")
         self.assertIn("Изъятие", resp["title"])
         self.assertEqual(self.eco.d["cfg"]["gov"], 60000)
+
+    def test_emission_cash_bank_inflation_and_treasury_separate(self):
+        self.eco.refresh_people()
+        self.eco.metrics()
+        base_money = self.eco.metrics()["money"]
+        rec = self.eco.emit_money("cash", 100000, admin="admin")
+        self.assertEqual(rec["cash"], 100000)
+        self.assertEqual(rec["bank"], 0)
+        self.assertEqual(rec["total"], 100000)
+        self.assertGreater(rec["infl"], 0)
+        self.assertGreater(rec["money"], base_money)
+        rec = self.eco.emit_money("bank", 50000, admin="admin")
+        self.assertEqual(rec["cash"], 100000)
+        self.assertEqual(rec["bank"], 50000)
+        self.assertEqual(rec["total"], 150000)
+        gov = self.eco.treasury_balance()
+        self.eco.grant_money("1" * 18, 5000, admin="admin", guild_id=0)
+        self.assertLess(self.eco.treasury_balance(), gov)
+        self.assertEqual(self.eco.emission_summary()["total"], 150000)
+        card = self.eco.emission_card()["description"]
+        self.assertIn("Всего: **+150 000 в.р.**", card)
+        self.assertIn("Казна-бюджет", card)
+        self.assertEqual(self.eco.handle("!цб эмиссия")["title"], "🏦 Эмиссия")
+
+    def test_emission_withdrawal_limits(self):
+        self.eco.emit_money("cash", 1000)
+        rec = self.eco.emit_money("cash", -400)
+        self.assertEqual(rec["cash"], 600)
+        with self.assertRaises(Exception):
+            self.eco.emit_money("cash", -1000)
+        with self.assertRaises(ValueError):
+            self.eco.emit_money("unknown", 10)
+
+    def test_budget_articles_allocate_spend_withdraw(self):
+        self.eco.add_treasury(100000, admin="admin")
+        self.eco.metrics()
+        money = self.eco.metrics()["money"]
+        rec = self.eco.allocate_article("зарплаты", 5000, admin="admin")
+        self.assertEqual(rec["article"]["balance"], 5000)
+        self.assertEqual(rec["gov"], 95000)
+        self.assertEqual(rec["budget"], 5000)
+        self.assertAlmostEqual(self.eco.metrics()["money"], money)
+        art = self.eco.create_article("Ремонт", admin="admin")
+        self.assertEqual(art["title"], "Ремонт")
+        self.eco.allocate_article("ремонт", 3000, admin="admin")
+        self.eco.spend_article("ремонт", 1000, admin="admin")
+        self.assertEqual(self.eco.article("ремонт")["balance"], 2000)
+        rec = self.eco.withdraw_article("ремонт", admin="admin")
+        self.assertEqual(rec["amount"], 2000)
+        self.assertEqual(self.eco.article("ремонт")["balance"], 0)
+        self.eco.delete_article("ремонт", admin="admin")
+        self.assertIsNone(self.eco.article("ремонт"))
+        with self.assertRaises(Exception):
+            self.eco.delete_article("зарплаты", admin="admin")
+        card = self.eco.budget_card()["description"]
+        self.assertIn("Зарплаты", card)
+        self.assertIn("Движение денег", card)
+
+    def test_work_pays_from_salary_article(self):
+        self.eco.add_treasury(100000, admin="admin")
+        self.eco.allocate_article("зарплаты", 2000, admin="admin")
+        gov = self.eco.treasury_balance()
+        rec = self.eco.work("1" * 18, guild_id=0)
+        self.assertEqual(rec["salary"], 2000)
+        self.assertEqual(self.eco.treasury_balance(), gov)
+        self.assertEqual(self.eco.article("зарплаты")["balance"], 0)
+        self.assertEqual(self.eco.article("зарплаты")["spent"], 2000)
 
 
 if __name__ == "__main__":

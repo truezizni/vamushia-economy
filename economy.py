@@ -26,6 +26,7 @@ CFG = {
     "sec_h": 0, "sec_e": 0, "sec_i": 0, "sec_ind": 0, "sec_c": 0, "sec_soc": 0,
     "spent_jobs": 0, "spent_bonuses": 0, "spent_loans": 0,
     "spent_deposit_interest": 0, "spent_grants": 0,
+    "cb_cash": 0, "cb_bank": 0,
 }
 CO = {
     "total_all": 0, "total": 0, "active": 0, "frozen": 0, "auction": 0,
@@ -40,6 +41,26 @@ PPL = {
 RESIDENCE_PRICE = 50_000
 JOBS = ("курьер", "грузчик", "продавец", "официант", "водитель",
         "охранник", "механик", "программист", "журналист", "врач")
+DEFAULT_ARTICLES = {
+    "зарплаты": {"title": "Зарплаты", "counter": "spent_jobs"},
+    "бонусы": {"title": "Бонусы", "counter": "spent_bonuses"},
+    "кредиты": {"title": "Кредиты", "counter": "spent_loans"},
+    "проценты": {"title": "Проценты по вкладам",
+                 "counter": "spent_deposit_interest"},
+    "выдачи": {"title": "Выдачи", "counter": "spent_grants"},
+    "прочее": {"title": "Прочее", "counter": ""},
+}
+ARTICLE_ALIASES = {
+    "зарплата": "зарплаты", "зарплаты": "зарплаты", "оклады": "зарплаты",
+    "бонус": "бонусы", "бонусы": "бонусы", "дейли": "бонусы",
+    "кредит": "кредиты", "кредиты": "кредиты", "займы": "кредиты",
+    "проценты": "проценты", "процент": "проценты",
+    "проценты по вкладам": "проценты", "вклады": "проценты",
+    "выдача": "выдачи", "выдачи": "выдачи", "пособия": "выдачи",
+    "прочее": "прочее", "другое": "прочее", "разное": "прочее",
+}
+COUNTER_ARTICLES = {spec["counter"]: key for key, spec in DEFAULT_ARTICLES.items()
+                    if spec["counter"]}
 RP_KEYS = {
     "gov": "gov", "tax": "tax", "cb": "cb", "usd": "usd", "base": "base_m",
     "sync": "sync", "gdp": "rp_gdp", "money": "rp_m2", "priv": "rp_priv",
@@ -67,12 +88,26 @@ def num(v, d=0.0):
         return d
 
 
+def try_num(v):
+    """Возвращает число или None, не подменяя ошибку нулём."""
+    try:
+        value = float(str(v).replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    return value
+
+
 def _f(x, d=0):
     return f"{num(x):,.{d}f}".replace(",", " ")
 
 
 def fmt(x):
     return _f(x) + " в.р."
+
+
+def fmt_signed(x):
+    value = num(x)
+    return ("+" if value >= 0 else "−") + fmt(abs(value))
 
 
 def n0(x):
@@ -137,6 +172,14 @@ class PartyError(WalletError):
     """Ошибка партии."""
 
 
+class WorkError(WalletError):
+    """Ошибка трудоустройства: нет роли или зарплата не настроена."""
+
+
+class BudgetError(WalletError):
+    """Ошибка статьи бюджета."""
+
+
 def parse_amount(text):
     """'все' -> None, иначе сумма целым числом. Бросает ValueError."""
     t = str(text).strip().lower().replace(" ", "").replace(",", ".")
@@ -168,6 +211,8 @@ class Economy:
                   "dividend_log": [], "loans": {}, "deposits": {},
                   "loan_log": [], "deposit_log": [],
                   "auction": {"guilds": {}}, "events": {"guilds": {}},
+                  "budget": {"articles": {}, "log": []},
+                  "work": {"roles": {}},
                   "pop": 0, "legacy": {}}
         if self.path.exists():
             raw = json.loads(self.path.read_text("utf-8"))
@@ -179,7 +224,7 @@ class Economy:
                       "parties", "emissions", "transfers", "jobs", "bonuses",
                       "taxes", "daily", "shop", "lottery", "elections",
                       "dividend_log", "loans", "deposits", "loan_log",
-                      "deposit_log", "auction", "events"):
+                      "deposit_log", "auction", "events", "budget", "work"):
                 if k in raw:
                     self.d[k] = raw[k]
 
@@ -812,6 +857,173 @@ class Economy:
         self.save()
         return party
 
+    # ---------- статьи бюджета ----------
+    @staticmethod
+    def _article_key(name):
+        key = " ".join(str(name or "").strip().casefold().replace("ё", "е").split())
+        return ARTICLE_ALIASES.get(key, key)
+
+    def _budget_state(self):
+        st = self.d.setdefault("budget", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["budget"] = st
+        articles = st.get("articles")
+        if not isinstance(articles, dict):
+            articles = {}
+            st["articles"] = articles
+        log = st.get("log")
+        if not isinstance(log, list):
+            log = []
+            st["log"] = log
+        for key, spec in DEFAULT_ARTICLES.items():
+            raw = articles.get(key)
+            if not isinstance(raw, dict):
+                raw = {}
+                articles[key] = raw
+            raw["title"] = str(raw.get("title") or spec["title"])
+            raw["balance"] = num(raw.get("balance"))
+            raw["spent"] = num(raw.get("spent"))
+            raw["counter"] = spec["counter"]
+            raw["default"] = True
+        for key, raw in articles.items():
+            if not isinstance(raw, dict):
+                continue
+            raw["title"] = str(raw.get("title") or key)
+            raw["balance"] = num(raw.get("balance"))
+            raw["spent"] = num(raw.get("spent"))
+            raw["counter"] = str(raw.get("counter") or "")
+            raw["default"] = key in DEFAULT_ARTICLES
+        return st
+
+    def articles(self):
+        state = self._budget_state()["articles"]
+        order = list(DEFAULT_ARTICLES) + sorted(
+            (key for key in state if key not in DEFAULT_ARTICLES))
+        return [dict(state[key], key=key) for key in order if key in state]
+
+    def article(self, name):
+        key = self._article_key(name)
+        return self._budget_state()["articles"].get(key) if key else None
+
+    def budget_total(self):
+        return sum(num(a.get("balance")) for a in self.articles())
+
+    def create_article(self, name, admin=None, guild_id=0):
+        title = " ".join(str(name or "").split())
+        if len(title) < 2:
+            raise BudgetError("Название статьи — минимум 2 символа.")
+        if len(title) > 40:
+            raise BudgetError("Название статьи — максимум 40 символов.")
+        if any(ch in title for ch in "`\n\r\t"):
+            raise BudgetError("В названии статьи есть запрещённые символы.")
+        key = self._article_key(title)
+        if key in self._budget_state()["articles"]:
+            raise BudgetError("Такая статья уже существует.")
+        self._budget_state()["articles"][key] = {
+            "title": title, "balance": 0.0, "spent": 0.0,
+            "counter": "", "default": False,
+        }
+        self._budget_log("create", key, 0, admin=admin, guild_id=guild_id)
+        self.save()
+        return self.article(key)
+
+    def allocate_article(self, name, amount, admin=None, guild_id=0):
+        art = self.article(name)
+        if not art:
+            raise BudgetError("Статья не найдена.")
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        balance = self.treasury_balance()
+        if balance < amt:
+            raise BudgetError(
+                f"В казне только {fmt(balance)} — выделить {fmt(amt)} нельзя.")
+        self._credit_gov(-amt)
+        art["balance"] = num(art.get("balance")) + amt
+        self._budget_log("allocate", self._article_key(name), amt,
+                         admin=admin, guild_id=guild_id)
+        self.save()
+        return {"article": dict(art, key=self._article_key(name)),
+                "amount": amt, "gov": self.treasury_balance(),
+                "budget": self.budget_total()}
+
+    def withdraw_article(self, name, amount=None, admin=None, guild_id=0):
+        art = self.article(name)
+        if not art:
+            raise BudgetError("Статья не найдена.")
+        available = num(art.get("balance"))
+        amt = round(available) if amount is None else round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        if amt > available:
+            raise BudgetError(
+                f"В статье только {fmt(available)}.")
+        art["balance"] = available - amt
+        self._credit_gov(amt)
+        self._budget_log("withdraw", self._article_key(name), amt,
+                         admin=admin, guild_id=guild_id)
+        self.save()
+        return {"article": dict(art, key=self._article_key(name)),
+                "amount": amt, "gov": self.treasury_balance(),
+                "budget": self.budget_total()}
+
+    def spend_article(self, name, amount, purpose="расход", admin=None,
+                      guild_id=0):
+        art = self.article(name)
+        if not art:
+            raise BudgetError("Статья не найдена.")
+        amt = round(num(amount))
+        if amt <= 0:
+            raise ValueError("Сумма должна быть больше нуля.")
+        available = num(art.get("balance"))
+        if amt > available:
+            raise BudgetError(f"В статье только {fmt(available)}.")
+        art["balance"] = available - amt
+        art["spent"] = num(art.get("spent")) + amt
+        counter = art.get("counter")
+        if counter:
+            self.d["cfg"][counter] = num(self.d["cfg"].get(counter)) + amt
+        key = self._article_key(name)
+        self._budget_log("spend", key, amt, admin=admin, guild_id=guild_id,
+                         purpose=purpose)
+        self.save()
+        return {"article": dict(art, key=key), "amount": amt,
+                "gov": self.treasury_balance(), "budget": self.budget_total()}
+
+    def delete_article(self, name, admin=None, guild_id=0):
+        key = self._article_key(name)
+        if key in DEFAULT_ARTICLES:
+            raise BudgetError("Стартовую статью удалить нельзя.")
+        art = self._budget_state()["articles"].get(key)
+        if not art:
+            raise BudgetError("Статья не найдена.")
+        returned = round(num(art.get("balance")))
+        if returned:
+            self._credit_gov(returned)
+        self._budget_state()["articles"].pop(key, None)
+        self._budget_log("delete", key, returned, admin=admin, guild_id=guild_id)
+        self.save()
+        return {"article": art, "returned": returned,
+                "gov": self.treasury_balance()}
+
+    def _budget_log(self, action, article, amount, admin=None, guild_id=0,
+                    purpose=""):
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "action": str(action), "article": str(article),
+            "amount": round(num(amount)), "admin": str(admin or ""),
+            "guild": str(guild_id or 0), "purpose": str(purpose or ""),
+            "gov": self.treasury_balance(),
+            "budget": self.budget_total(),
+        }
+        log = self._budget_state()["log"]
+        log.append(entry)
+        del log[:-500]
+
+    def budget_history(self, limit=5):
+        return list(self._budget_state()["log"][-max(1, int(limit)):])
+
     # ---------- казна и эмиссия ----------
     def treasury_balance(self):
         return num(self.d["cfg"].get("gov"))
@@ -826,44 +1038,66 @@ class Economy:
             "grants": num(cfg.get("spent_grants")),
         }
 
-    def _spend_gov(self, amount, counter, purpose, uid=None, guild_id=0,
-                   allow_partial=False):
-        """Списывает выплату из госбюджета и пишет её в учёт расходов.
+    def emission_summary(self):
+        cfg = self.d["cfg"]
+        cash = num(cfg.get("cb_cash"))
+        bank = num(cfg.get("cb_bank"))
+        return {"cash": cash, "bank": bank, "total": cash + bank}
 
-        При allow_partial=True списывает сколько есть (нужно для процентов
-        по вкладам), иначе бросает TreasuryError и ничего не меняет.
+    def _article_for(self, counter, article=None):
+        if article:
+            return self.article(article) or self.article("прочее")
+        key = COUNTER_ARTICLES.get(str(counter or ""), "прочее")
+        return self.article(key) or self.article("прочее")
+
+    def _spend_gov(self, amount, counter, purpose, uid=None, guild_id=0,
+                   allow_partial=False, article=None):
+        """Списывает выплату из статьи и/или казны и пишет её в учёт.
+
+        Сначала тратится остаток статьи, затем свободная казна. Если статья
+        не указана, она определяется по счётчику расходов.
         """
         amt = round(num(amount))
         if amt <= 0:
             return 0
+        art = self._article_for(counter, article)
+        art_balance = num(art.get("balance")) if art else 0.0
+        from_article = min(amt, round(art_balance))
+        remaining = amt - from_article
         balance = self.treasury_balance()
-        if balance <= 0:
-            if allow_partial:
-                return 0
-            raise TreasuryError(
-                f"Госбюджет пуст — выплата ({purpose}) невозможна.\n"
-                "Пополни казну: `!цб казна +<сумма>`.")
-        if balance < amt:
+        if remaining > balance:
             if not allow_partial:
+                available = from_article + balance
                 raise TreasuryError(
-                    f"В госбюджете не хватает денег на выплату ({purpose}): "
-                    f"нужно {fmt(amt)}, в казне {fmt(balance)}.\n"
-                    "Пополни казну: `!цб казна +<сумма>`.")
-            amt = round(balance)
+                    f"Не хватает денег на выплату ({purpose}): нужно {fmt(amt)}, "
+                    f"свободно {fmt(available)} (казна {fmt(balance)}, "
+                    f"статьи {fmt(from_article)}).\n"
+                    "Пополни казну: `!цб казна +<сумма>` или выдели статью: "
+                    "`!цб статья выделить <статья> <сумма>`.")
+            remaining = round(balance)
+            amt = from_article + remaining
             if amt <= 0:
                 return 0
-        self._credit_gov(-amt)
+        if art:
+            art["balance"] = art_balance - from_article
+            art["spent"] = num(art.get("spent")) + amt
+        self._credit_gov(-remaining)
         if counter:
             self.d["cfg"][counter] = num(self.d["cfg"].get(counter)) + amt
+        article_key = self._article_key(art.get("title")) if art else ""
         self._push_log("treasury_spend", {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "amount": amt, "reason": str(purpose),
             "counter": str(counter or ""), "uid": str(uid or ""),
             "guild": str(guild_id or 0), "gov": self.treasury_balance(),
+            "article": article_key,
         })
+        self._budget_log("spend", article_key, amt, admin=uid,
+                         guild_id=guild_id, purpose=purpose)
         return amt
 
-    def add_treasury(self, amount, admin=None, reason="emission"):
+    def add_treasury(self, amount, admin=None, reason="emission",
+                     kind="treasury"):
         amt = round(num(amount))
         if amt == 0:
             raise ValueError("Сумма должна быть не равна нулю.")
@@ -879,17 +1113,109 @@ class Economy:
         log.append({
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "admin": str(admin or ""), "amount": amt, "gov": new,
-            "reason": str(reason or "emission"),
+            "reason": str(reason or "emission"), "kind": str(kind or "treasury"),
         })
         del log[:-500]
         self.save()
         return {"amount": amt, "gov": new, "prev": current}
+
+    def emit_money(self, kind, amount, admin=None):
+        """Выпускает (+) или изымает (−) наличные/безналичные деньги."""
+        kind = str(kind or "").strip().casefold()
+        if kind in ("cash", "нал", "наличные", "наличка"):
+            kind = "cash"
+        elif kind in ("bank", "безнал", "безналичные", "счет", "счёт"):
+            kind = "bank"
+        else:
+            raise ValueError("Вид эмиссии: `наличные` или `безнал`.")
+        amt = round(num(amount))
+        if amt == 0:
+            raise ValueError("Сумма должна быть не равна нулю.")
+        cfg = self.d["cfg"]
+        counter = "cb_" + kind
+        # Фиксируем базу денежной массы до первой эмиссии, чтобы инфляция
+        # считалась от реального, а не нулевого уровня.
+        self.metrics()
+        if amt < 0:
+            withdraw = -amt
+            issued = num(cfg.get(counter))
+            if withdraw > issued:
+                raise TreasuryError(
+                    f"Изъять можно не больше выпущено ({fmt(issued)}).")
+            if withdraw > self.treasury_balance():
+                raise TreasuryError(
+                    f"В казне только {fmt(self.treasury_balance())} — "
+                    f"изъять {fmt(withdraw)} нельзя.")
+        self.add_treasury(amt, admin=admin, reason="эмиссия:" + kind, kind=kind)
+        cfg[counter] = num(cfg.get(counter)) + amt
+        self.save()
+        summary = self.emission_summary()
+        m = self.metrics()
+        return {"kind": kind, "amount": amt, "cash": summary["cash"],
+                "bank": summary["bank"], "total": summary["total"],
+                "gov": self.treasury_balance(), "money": m["money"],
+                "infl": m["infl"]}
 
     def emission_history(self, limit=5):
         log = self.d.get("emissions", [])
         if not isinstance(log, list):
             return []
         return [e for e in log[-max(1, int(limit)):] if isinstance(e, dict)]
+
+    # ---------- работа и роли ----------
+    def _work_state(self):
+        st = self.d.setdefault("work", {})
+        if not isinstance(st, dict):
+            st = {}
+            self.d["work"] = st
+        roles = st.get("roles")
+        if not isinstance(roles, dict):
+            roles = {}
+            st["roles"] = roles
+        return st
+
+    def work_roles(self, guild_id):
+        raw = self._work_state()["roles"].get(str(guild_id or 0))
+        return self._role_ids(raw)
+
+    def work_roles_configured(self, guild_id):
+        return str(guild_id or 0) in self._work_state()["roles"]
+
+    def set_work_roles(self, guild_id, role_ids):
+        ids = self._role_ids(role_ids)
+        self._work_state()["roles"][str(guild_id or 0)] = ids
+        self.save()
+        return ids
+
+    def add_work_role(self, guild_id, role_id):
+        ids = self.work_roles(guild_id)
+        try:
+            role_id = int(role_id)
+        except (TypeError, ValueError):
+            raise ValueError("Укажи роль через @упоминание или её ID.") from None
+        if role_id <= 0:
+            raise ValueError("Некорректная роль.")
+        if role_id not in ids:
+            ids.append(role_id)
+        return self.set_work_roles(guild_id, ids)
+
+    def remove_work_role(self, guild_id, role_id):
+        try:
+            role_id = int(role_id)
+        except (TypeError, ValueError):
+            raise ValueError("Укажи роль через @упоминание или её ID.") from None
+        return self.set_work_roles(
+            guild_id, [r for r in self.work_roles(guild_id) if r != role_id])
+
+    def clear_work_roles(self, guild_id):
+        gid = str(guild_id or 0)
+        roles = self._work_state()["roles"]
+        had = gid in roles
+        roles.pop(gid, None)
+        if had:
+            self.save()
+        return had
+
 
     # ---------- регуляторы ----------
     def _regulation_state(self):
@@ -1011,6 +1337,10 @@ class Economy:
             raise ValueError("Максимальный шанс не может быть меньше минимального.")
         if key == "кража.шанс_мин" and value > self.setting(guild_id, "кража.шанс_макс"):
             raise ValueError("Минимальный шанс не может быть больше максимального.")
+        if key == "работа.минимум" and value > self.setting(guild_id, "работа.максимум"):
+            self._values(guild_id, create=True)["работа.максимум"] = value
+        if key == "работа.максимум" and value < self.setting(guild_id, "работа.минимум"):
+            self._values(guild_id, create=True)["работа.минимум"] = value
         self._values(guild_id, create=True)[key] = value
         self.save()
         return value
@@ -1264,25 +1594,52 @@ class Economy:
                 "cash_left": acc["cash"], "bank_left": acc["bank"],
                 "target_cash": dst["cash"]}
 
-    def work(self, uid, guild_id=0):
-        salary = round(num(self.setting(guild_id, "работа.зарплата"))
-                       * events.salary_mult(self, guild_id))
+    def work(self, uid, guild_id=0, roles=None):
+        """Выдаёт зарплату. Если роли настроены, нужна хотя бы одна из них."""
+        gid = str(guild_id or 0)
+        if self.work_roles_configured(guild_id):
+            allowed = set(self.work_roles(guild_id))
+            member = set()
+            for value in roles or ():
+                try:
+                    member.add(int(value))
+                except (TypeError, ValueError):
+                    continue
+            if not allowed or not (allowed & member):
+                raise WorkError(
+                    "Для зарплаты нужна роль из списка.\n"
+                    "Проверить: `!работа роли`.")
+        minimum = round(num(self.setting(guild_id, "работа.минимум")))
+        maximum = round(num(self.setting(guild_id, "работа.максимум")))
+        if (not self.has_setting(guild_id, "работа.минимум")
+                and not self.has_setting(guild_id, "работа.максимум")):
+            base = round(num(self.setting(guild_id, "работа.зарплата")))
+        else:
+            minimum, maximum = max(1, minimum), max(1, maximum)
+            if minimum > maximum:
+                minimum, maximum = maximum, minimum
+            base = (random.randint(minimum, maximum)
+                    if maximum > minimum else minimum)
+        salary = round(base * events.salary_mult(self, guild_id))
         if salary <= 0:
-            raise TreasuryError("Зарплата не настроена.")
+            raise WorkError("Зарплата не настроена.")
         profession = random.choice(JOBS)
         self._spend_gov(salary, "spent_jobs", "зарплата",
-                        uid=uid, guild_id=guild_id)
+                        uid=uid, guild_id=guild_id, article="зарплаты")
         acc = self.get_account(uid)
         acc["cash"] = num(acc["cash"]) + salary
         self._push_log("jobs", {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "uid": str(uid), "profession": profession, "amount": salary,
-            "guild": str(guild_id or 0),
+            "guild": gid,
         })
         self.save()
         self.refresh_people()
         return {"profession": profession, "salary": salary,
-                "cash": num(acc["cash"]), "gov": self.treasury_balance()}
+                "cash": num(acc["cash"]), "gov": self.treasury_balance(),
+                "min": minimum, "max": maximum, "base": base,
+                "work_roles": self.work_roles(guild_id),
+                "roles_configured": self.work_roles_configured(guild_id)}
 
     def claim_bonus(self, uid, guild_id=0):
         uid = str(uid)
@@ -1674,10 +2031,17 @@ class Economy:
         if priv == 0 and p["rich_tot"] > 0:
             cash = priv = p["rich_tot"]
         sec = c["sec_h"] + c["sec_e"] + c["sec_i"] + c["sec_ind"] + c["sec_c"] + c["sec_soc"]
-        M0 = cash + c["gov"]
+        budget_total = self.budget_total()
+        M0 = cash + c["gov"] + budget_total
         M1 = M0 + bank_total
         M2 = M1 + co["capital"] + sec
         circ = M2 - reserve
+        if c["base_m"] <= 0 and M2 > 0:
+            # Первый расчёт фиксирует базу: любая последующая эмиссия
+            # (казна, статьи или ЦБ) уже меняет инфляцию.
+            c["base_m"] = round(M2, 2)
+            self.d["cfg"]["base_m"] = c["base_m"]
+            self.save()
         infl = (M2 - c["base_m"]) / c["base_m"] * 100 if c["base_m"] > 0 else 0.0
         gdp = sec + co["capital"] * 0.25 + priv * 0.1
         gdp_real = gdp / (1 + infl / 100) if infl > 0 else gdp
@@ -1731,10 +2095,23 @@ class Economy:
         rp_dep_r = (rp_child + rp_old) / rp_wf * 100 if rp_wf > 0 else 0.0
         avg_salary = gdp / pop if pop > 0 else 0.0
         avg_salary_usd = avg_salary / c["usd"] if c["usd"] > 0 else 0.0
+        avg_salary_real = (avg_salary / (1 + infl / 100)
+                           if infl > 0 else avg_salary)
         rp_salary = rp_gdp / rp_wf if rp_wf > 0 else 0.0
         rp_salary_usd = rp_salary / c["usd"] if c["usd"] > 0 else 0.0
+        rp_salary_real = (rp_salary / (1 + infl / 100)
+                          if infl > 0 else rp_salary)
         money_pc = M2 / pop if pop > 0 else 0.0
         rp_money_pc = rp_m2 / RP_POP if RP_POP > 0 else 0.0
+        emission = self.emission_summary()
+        work_min = self.setting(guild_id, "работа.минимум")
+        work_max = self.setting(guild_id, "работа.максимум")
+        work_custom = (self.has_setting(guild_id, "работа.минимум")
+                       or self.has_setting(guild_id, "работа.максимум"))
+        if not work_custom:
+            work_min = work_max = self.setting(guild_id, "работа.зарплата")
+        work_role_ids = self.work_roles(guild_id)
+        work_roles_on = self.work_roles_configured(guild_id)
         m = dict(c)
         m.pop("rp_m2", None)
         m.update(co)
@@ -1743,7 +2120,11 @@ class Economy:
             "pop": pop, "priv": priv, "sec_tot": sec, "money": M2,
             "money_pc": money_pc, "circ": circ, "infl": infl, "gdp": gdp,
             "gdp_real": gdp_real, "defl": defl, "gdp_pc": gdp_pc,
-            "deposits": deposits,
+            "deposits": deposits, "budget_total": budget_total,
+            "em_cash": emission["cash"], "em_bank": emission["bank"],
+            "em_total": emission["total"],
+            "work_min": work_min, "work_max": work_max,
+            "work_roles": work_role_ids, "work_roles_on": work_roles_on,
             "avg_price": avg_price, "basket": basket, "ppp": ppp,
             "gdp_ppp": gdp_ppp, "ppp_dev": ppp_dev, "real_ex": real_ex,
             "real_rate": real_rate, "veloc": veloc, "gov_sh": gov_sh,
@@ -1759,8 +2140,9 @@ class Economy:
             "def_gdp": def_gdp, "esi": esi, "cri": cri, "max_cr": max_cr,
             "rp_child": rp_child, "rp_old": rp_old, "rp_wf": rp_wf,
             "rp_dep_r": rp_dep_r, "avg_salary": avg_salary,
-            "avg_salary_usd": avg_salary_usd, "rp_salary": rp_salary,
-            "rp_salary_usd": rp_salary_usd,
+            "avg_salary_usd": avg_salary_usd, "avg_salary_real": avg_salary_real,
+            "rp_salary": rp_salary, "rp_salary_usd": rp_salary_usd,
+            "rp_salary_real": rp_salary_real,
             "sync_txt": f"авто ×{n1(scale)}" if int(c["sync"]) == 1 else "снапшот",
             "infl_em": "🔴" if infl > 15 else ("🟡" if infl > 5 else "🟢"),
         })
@@ -1771,128 +2153,198 @@ class Economy:
         return {"title": title, "description": desc, "color": color,
                 "footer": footer, "buttons": buttons or []}
 
-    def render(self, page=0, guild_id=None):
+    def render(self, page=0, guild_id=None, role_ids=None):
+        """Единый дашборд из семи блоков. Параметр page оставлен для совместимости."""
         m = self.metrics(guild_id)
-        page = page % 8
-        prev, nxt = (page - 1) % 8, (page + 1) % 8
-        btns = [{"id": f"gov_page_{prev}", "label": "◀", "style": "SECONDARY"},
-                {"id": f"gov_page_{nxt}", "label": "▶", "style": "PRIMARY"}]
-        if page == 0:
-            return self.msg("🏛 Госбюджет",
-                f"Деньги в экономике **{fmt(m['money'])}** · ВВП **{fmt(m['gdp'])}**\n"
-                f"РП: деньги {fmt(m['rp_money'])} · ВВП {fmt(m['rp_gdp'])}\n"
-                f"Инфляция **{n2(m['infl'])}%** {m['infl_em']} · курс {n1(m['usd'])} · налог {n0(m['tax'])}%\n"
-                f"Связь: {m['sync_txt']}\n\n"
-                "1 деньги · 2 ВВП · 3 цены · 4 люди · 5 компании · 6 бюджет · 7 индексы\n"
-                "Обновить: `!цб ко` · `!цб люди`",
-                "3498db", "Госбюджет · 1 стата", btns)
-        if page == 1:
-            return self.msg("💰 Деньги",
-                f"Деньги в экономике **{fmt(m['money'])}** · в обороте {fmt(m['circ'])} ({n1(m['circ_sh'])}%)\n"
-                f"Казна {fmt(m['gov'])} ({n1(m['gov_sh'])}%) · нал {fmt(m['cash'])} · банк {fmt(m['bank'])} · вклады {fmt(m['deposits'])}\n"
-                f"Приват {fmt(m['priv'])} ({n1(m['priv_sh'])}%) · арест {fmt(m['reserve'])}\n"
-                f"Капитал {fmt(m['capital'])} · отрасли {fmt(m['sec_tot'])}\n"
-                f"РП: деньги {fmt(m['rp_money'])} · на душу {fmt(m['rp_money_pc'])}\n"
-                f"Леджер: {n0(m['led_c'])} / {fmt(m['led_v'])}\n"
-                "Эмиссия: `!цб казна +<сумма>` · изъять: `!цб казна -<сумма>`",
-                "2ecc71", "Госбюджет · 1/7", btns)
-        if page == 2:
-            return self.msg("🏭 ВВП",
-                f"Ном. **{fmt(m['gdp'])}** · реал. {fmt(m['gdp_real'])}\n"
-                f"Дефлятор {n2(m['defl'])} · на душу {fmt(m['gdp_pc'])}\n"
-                f"РП: {fmt(m['rp_gdp'])} · реал. {fmt(m['rp_gdp_real'])}\n"
-                f"На душу РП {fmt(m['rp_gdp'] / RP_POP)} · ППС {n0(m['gdp_ppp'])} USD\n"
-                f"Скорость денег DS {n2(m['veloc'])} · РП {n2(m['rp_vel'])}",
-                "f1c40f", "Госбюджет · 2/7", btns)
-        if page == 3:
-            return self.msg("📊 Цены и курс",
-                f"Инфляция **{n2(m['infl'])}%** {m['infl_em']}\n"
-                f"Корзина {fmt(m['basket'])} · ср. акция {fmt(m['avg_price'])}\n"
-                f"Курс **{n1(m['usd'])}** · реал. {n1(m['real_ex'])}\n"
-                f"ППС {n2(m['ppp'])} (откл. {n2(m['ppp_dev'])}%)\n"
-                f"Ставка {n0(m['cb'])}% · реал. {n2(m['real_rate'])}%",
-                "e67e22", "Госбюджет · 3/7", btns)
-        if page == 4:
-            return self.msg("👥 Люди",
-                f"РП: 135 800 000 · труд {n0(m['rp_wf'])}\n"
-                f"Дети {n0(m['rp_child'])} · 65+ {n0(m['rp_old'])} · ижд. {n1(m['rp_dep_r'])}%\n"
-                f"DS {m['pop']}\n"
-                f"CIT {n0(m['cit'])} · FOR {n0(m['foreign'])} · заём {n0(m['borrow'])}\n"
-                f"Счёт {n0(m['bind'])} · привязка {n0(m['bind_req'])} · владелец {n0(m['role_owner'])}\n"
-                f"Ср. богатство {fmt(m['avg_w'])} · макс {fmt(m['rich_max'])}\n"
-                f"Данные: `!цб люди` (топ-{n0(m['rich_cnt'])})",
-                "3498db", "Госбюджет · 4/7", btns)
-        if page == 5:
-            return self.msg("🏦 Компании",
-                f"Всего {n0(m['total_all'])} · с данными {n0(m['total'])}\n"
-                f"Актив {n0(m['active'])} · заморожено {n0(m['frozen'])} · торги {n0(m['auction'])}\n"
-                f"Банков {n0(m['banks'])} · владельцев {n0(m['comp_owners'])}\n"
-                f"Капитал {fmt(m['capital'])} · кап. рынка {fmt(m['mcap'])}\n"
-                f"Ср. акция {fmt(m['avg_price'])} · РП компаний {fmt(m['rp_co'])}\n"
-                "Данные: `!цб ко`",
-                "9b59b6", "Госбюджет · 5/7", btns)
-        if page == 6:
-            s = self.spending_summary()
-            return self.msg("🏛 Бюджет",
-                f"DS: налог {fmt(m['tax_pot'])} ({n1(m['tax_gdp'])}% ВВП) · ставка {n1(m['tax'])}%\n"
-                f"Расходы {fmt(m['spend'])} ({n1(m['spend_gdp'])}%)\n"
-                f"Баланс {fmt(m['balance'])} · дефицит {fmt(m['deficit'])} ({n1(m['def_gdp'])}%)\n"
-                f"РП: налог {fmt(m['rp_tax'])} · расходы {fmt(m['rp_spend'])}\n"
-                f"Баланс {fmt(m['rp_bal'])} · деф. {fmt(m['rp_def'])} ({n1(m['rp_def_gdp'])}%)\n"
-                f"Казна DS {fmt(m['gov'])} · РП {fmt(m['rp_gov'])}\n"
-                f"Из казны: зарплаты {fmt(s['jobs'])} · бонусы {fmt(s['bonuses'])}\n"
-                f"кредиты {fmt(s['loans'])} · проценты {fmt(s['deposit_interest'])} · "
-                f"выдачи {fmt(s['grants'])}\n"
-                f"Ср. зарплата DS: **{fmt(m['avg_salary'])}** · **${n2(m['avg_salary_usd'])}**\n"
-                f"РП: **{fmt(m['rp_salary'])}** · **${n2(m['rp_salary_usd'])}**",
-                "c0392b", "Госбюджет · 6/7", btns)
-        return self.msg("📈 Индексы",
-            f"Экономика **{n1(m['esi'])}/100** · кредит **{n1(m['cri'])}/100**\n"
-            f"Макс. кредит {fmt(m['max_cr'])}\n"
-            f"Концентрация {n1(m['mx_sh'])}% · скорость {n2(m['veloc'])}\n"
-            f"Дефлятор {n1(m['defl'])} · реал. ставка {n2(m['real_rate'])}%\n"
-            f"Откл. ППС {n2(m['ppp_dev'])}% · связь {m['sync_txt']}",
-            "1abc9c", "Госбюджет · 7/7", btns)
+        work_roles = m["work_roles"]
+        if m["work_roles_on"]:
+            count = len(work_roles)
+            if role_ids is None:
+                access = "настроены"
+            else:
+                member = set()
+                for value in role_ids or ():
+                    try:
+                        member.add(int(value))
+                    except (TypeError, ValueError):
+                        continue
+                access = "✅ есть" if set(work_roles) & member else "⛔ нет"
+            role_line = f"Роли зарплаты: **{count}** · твой доступ: **{access}**"
+        else:
+            role_line = "Роли зарплаты: **все** · проверка не нужна"
+        articles = self.articles()
+        budget_lines = []
+        for art in articles[:12]:
+            budget_lines.append(
+                f"{art['title']}: остаток **{fmt(art['balance'])}** · "
+                f"расход **{fmt(art['spent'])}**")
+        if len(articles) > 12:
+            budget_lines.append(
+                f"… ещё статей: **{len(articles) - 12}** · `!цб статья`")
+        balance_word = "дефицит" if m["deficit"] > 0 else "профицит"
+        balance_value = m["deficit"] if m["deficit"] > 0 else m["surplus"]
+        salary_rate = (f"{n0(m['work_min'])} в.р."
+                       if m["work_min"] == m["work_max"]
+                       else f"{n0(m['work_min'])}–{n0(m['work_max'])} в.р.")
+        desc = "\n\n".join([
+            "**1. 💵 Курс и инфляция**\n"
+            f"Курс USD: **{n1(m['usd'])}** · реальный: **{n1(m['real_ex'])}**\n"
+            f"Инфляция: **{n2(m['infl'])}%** {m['infl_em']} · "
+            f"корзина: **{fmt(m['basket'])}**\n"
+            f"ППС: **{n2(m['ppp'])}** · отклонение: **{n2(m['ppp_dev'])}%**",
+
+            "**2. 🏭 ВВП и ППС**\n"
+            f"Номинальный: **{fmt(m['gdp'])}** · реальный: **{fmt(m['gdp_real'])}**\n"
+            f"На душу: **{fmt(m['gdp_pc'])}** · "
+            f"ППС: **{n0(m['gdp_ppp'])} USD**\n"
+            f"Скорость денег: **{n2(m['veloc'])}** · "
+            f"РП ВВП: **{fmt(m['rp_gdp'])}**",
+
+            "**3. 💼 Реальная средняя зарплата**\n"
+            f"Средняя: **{fmt(m['avg_salary'])}** · "
+            f"реальная: **{fmt(m['avg_salary_real'])}**\n"
+            f"В USD: **${n2(m['avg_salary_usd'])}** · "
+            f"РП: **{fmt(m['rp_salary'])}**\n"
+            f"Ставка `!работа`: **{salary_rate}**\n"
+            f"{role_line}",
+
+            "**4. 🏦 Эмиссия наличных и безналичных**\n"
+            f"Наличные: **{fmt_signed(m['em_cash'])}** · "
+            f"безнал: **{fmt_signed(m['em_bank'])}**\n"
+            f"Всего выпущено: **{fmt_signed(m['em_total'])}** "
+            "(казна сюда не входит)\n"
+            f"Денежная масса: **{fmt(m['money'])}** · "
+            f"в обороте: **{fmt(m['circ'])}**\n"
+            f"Казна-бюджет: **{fmt(m['gov'])}** · "
+            f"статьи: **{fmt(m['budget_total'])}**\n"
+            "`!цб эмиссия наличные +N` · `!цб эмиссия безнал +N` · "
+            "`!цб эмиссия`",
+
+            "**5. 📈 Средняя цена акции**\n"
+            f"Средняя акция: **{fmt(m['avg_price'])}**\n"
+            f"Капитализация: **{fmt(m['mcap'])}** · "
+            f"капитал: **{fmt(m['capital'])}**\n"
+            f"Активных компаний: **{n0(m['active'])}/{n0(m['total_all'])}** · "
+            f"банков: **{n0(m['banks'])}**",
+
+            "**6. 🏛 Налог, индексы и ставка ЦБ**\n"
+            f"Налог: **{n0(m['tax'])}%** · потенциал: **{fmt(m['tax_pot'])}**\n"
+            f"Ставка ЦБ: **{n0(m['cb'])}%** · "
+            f"реальная: **{n2(m['real_rate'])}%**\n"
+            f"Индекс экономики: **{n1(m['esi'])}/100** · "
+            f"кредитный: **{n1(m['cri'])}/100**\n"
+            f"Макс. кредит: **{fmt(m['max_cr'])}** · "
+            f"{balance_word}: **{fmt(balance_value)}**",
+
+            "**7. 📊 Статьи бюджета**\n"
+            f"Казна: **{fmt(m['gov'])}** · "
+            f"в статьях: **{fmt(m['budget_total'])}**\n"
+            + "\n".join(budget_lines) + "\n"
+            f"Налоги: **{fmt(m['tax_pot'])}** · "
+            f"расходы: **{fmt(m['spend'])}** · "
+            f"баланс: **{fmt(m['balance'])}**\n"
+            "`!цб статья` · `!цб казна` · `!цб эмиссия`",
+        ])
+        return self.msg("🏛 Госбюджет · сводка", desc, "3498db",
+                        "Одна страница · обновить: `!цб` · налог и ставки — `!цб рп`")
+
+    def emission_card(self, guild_id=None):
+        m = self.metrics(guild_id)
+        s = self.emission_summary()
+        lines = [
+            "**Выпущено Центробанком**",
+            f"Наличные: **{fmt_signed(s['cash'])}**",
+            f"Безнал: **{fmt_signed(s['bank'])}**",
+            f"Всего: **{fmt_signed(s['total'])}**",
+            "",
+            f"Денежная масса: **{fmt(m['money'])}**",
+            f"Инфляция: **{n2(m['infl'])}%** {m['infl_em']}",
+            "",
+            f"Казна-бюджет: **{fmt(m['gov'])}** · "
+            f"статьи: **{fmt(m['budget_total'])}**",
+            "",
+            "Выпуск наличных: `!цб эмиссия наличные +100000`",
+            "Выпуск безнала: `!цб эмиссия безнал +100000`",
+            "Изъятие: `!цб эмиссия наличные -50000`",
+        ]
+        history = [e for e in self.emission_history(8)
+                   if e.get("kind") in ("cash", "bank")]
+        if history:
+            lines += ["", "**Последние операции**"]
+            for entry in reversed(history[-5:]):
+                amount = num(entry.get("amount"))
+                kind = "нал" if entry.get("kind") == "cash" else "безнал"
+                when = str(entry.get("ts", ""))[5:16].replace("T", " ")
+                lines.append(f"{fmt_signed(amount)} · {kind} · {when}")
+        return self.msg("🏦 Эмиссия", "\n".join(lines), "2ecc71")
+
+    def budget_card(self, guild_id=None):
+        m = self.metrics(guild_id)
+        lines = [
+            f"Свободно в казне: **{fmt(m['gov'])}**",
+            f"В статьях: **{fmt(m['budget_total'])}**",
+            "",
+        ]
+        articles = self.articles()
+        for art in articles[:20]:
+            lines.append(
+                f"**{art['title']}** — остаток **{fmt(art['balance'])}** · "
+                f"расход **{fmt(art['spent'])}**")
+        if len(articles) > 20:
+            lines.append(f"… ещё статей: **{len(articles) - 20}**")
+        lines += [
+            "",
+            "Выделить из казны: `!цб статья выделить зарплаты 50000`",
+            "Вернуть в казну: `!цб статья снять зарплаты 10000`",
+            "Создать свою: `!цб статья добавить ремонт`",
+            "Удалить свою: `!цб статья удалить ремонт`",
+        ]
+        history = self.budget_history(6)
+        if history:
+            labels = {"allocate": "выделено", "withdraw": "возврат",
+                      "spend": "расход", "create": "создана",
+                      "delete": "удалена"}
+            lines += ["", "**Движение денег**"]
+            for entry in reversed(history):
+                art = self.article(entry.get("article"))
+                title = art["title"] if art else str(entry.get("article"))
+                action = labels.get(str(entry.get("action")), entry.get("action"))
+                when = str(entry.get("ts", ""))[5:16].replace("T", " ")
+                lines.append(
+                    f"{action} · {title} · **{fmt_signed(entry.get('amount'))}** "
+                    f"· {when}")
+        return self.msg("📊 Статьи бюджета", "\n".join(lines), "c0392b")
 
     def treasury_card(self):
         gov = num(self.d["cfg"].get("gov"))
-        s = self.spending_summary()
+        total = self.budget_total()
         lines = [
-            f"Сейчас в казне: **{fmt(gov)}**",
+            f"Свободно в казне: **{fmt(gov)}**",
+            f"В статьях бюджета: **{fmt(total)}**",
+            f"Всего доступно: **{fmt(gov + total)}**",
             "",
-            f"Выплачено из казны: зарплаты **{fmt(s['jobs'])}** · "
-            f"бонусы **{fmt(s['bonuses'])}**",
-            f"кредиты **{fmt(s['loans'])}** · проценты по вкладам "
-            f"**{fmt(s['deposit_interest'])}** · выдачи **{fmt(s['grants'])}**",
+            f"Выплачено: зарплаты **{fmt(self.spending_summary()['jobs'])}** · "
+            f"бонусы **{fmt(self.spending_summary()['bonuses'])}**",
+            f"кредиты **{fmt(self.spending_summary()['loans'])}** · "
+            f"проценты **{fmt(self.spending_summary()['deposit_interest'])}** · "
+            f"выдачи **{fmt(self.spending_summary()['grants'])}**",
             "",
-            "Пополнить (эмиссия): `!цб казна +100000`",
-            "Изъять: `!цб казна -50000`",
-            "Те же операции: `!цб эмиссия 100000` · `!цб эмиссия -50000`",
+            "Пополнить казну: `!цб казна +100000`",
+            "Изъять из казны: `!цб казна -50000`",
+            "Выделить статью: `!цб статья выделить зарплаты 50000`",
+            "Эмиссия ЦБ: `!цб эмиссия` — это отдельный учёт, не казна",
         ]
-        history = self.emission_history(5)
-        if history:
-            lines += ["", "**Последние операции**"]
-            for entry in reversed(history):
-                amount = num(entry.get("amount"))
-                sign = "+" if amount > 0 else "−"
-                when = str(entry.get("ts", ""))[5:16].replace("T", " ")
-                lines.append(f"{sign}{fmt(abs(amount))} · казна {fmt(entry.get('gov'))} · {when}")
         return self.msg("💰 Казна", "\n".join(lines), "2ecc71")
 
     # ---------- роутер ----------
-    def handle(self, text="", component_id=None, admin=None, guild_id=None):
+    def handle(self, text="", component_id=None, admin=None, guild_id=None,
+               role_ids=None):
         args = text.split()
         if args and args[0].startswith("!"):
             args = args[1:]
         a1 = args[0].lower() if args else ""
         a2 = args[1].lower() if len(args) > 1 else ""
         a3 = args[2] if len(args) > 2 else ""
-        page = 0
-        if component_id and component_id.startswith("gov_page_"):
-            try:
-                page = int(component_id.rsplit("_", 1)[1])
-            except ValueError:
-                page = 0
 
         if a1 == "ко":
             co = self.refresh_companies()
@@ -1919,7 +2371,7 @@ class Economy:
                 return self.msg("!цб рп", "`!цб рп <ключ> <значение>`\n"
                     "ключи: `gov tax cb usd base sync gdp money priv rgov spend co sec1…sec6`", "e74c3c")
             return self.msg("Записано", f"`{a2}` ({attr}) → **{n0(val)}**", "2ecc71")
-        if a1 in ("казна", "treasury", "эмиссия", "emission"):
+        if a1 in ("казна", "treasury"):
             tokens = args[1:]
             if not tokens:
                 return self.treasury_card()
@@ -1941,12 +2393,14 @@ class Economy:
                 sign = -1
             if amount == 0:
                 return self.msg("💰 Казна", "Сумма должна быть не равна нулю.", "e74c3c")
+            self.metrics()
             try:
-                rec = self.add_treasury(abs(amount) * sign, admin=admin, reason=a1)
+                rec = self.add_treasury(abs(amount) * sign, admin=admin,
+                                        reason="казна", kind="treasury")
             except ValueError as e:
                 return self.msg("💰 Казна", str(e), "e74c3c")
             if rec["amount"] > 0:
-                title = "💰 Эмиссия"
+                title = "💰 Пополнение казны"
                 desc = f"В казну добавлено **{fmt(rec['amount'])}**."
                 color = "2ecc71"
             else:
@@ -1954,6 +2408,125 @@ class Economy:
                 desc = f"Из казны убрано **{fmt(-rec['amount'])}**."
                 color = "e74c3c"
             return self.msg(title, desc + f"\nКазна: **{fmt(rec['gov'])}**", color)
+        if a1 in ("эмиссия", "emission"):
+            tokens = args[1:]
+            if not tokens:
+                return self.emission_card(guild_id)
+            first = tokens[0].lower()
+            kinds = {
+                "наличные": "cash", "нал": "cash", "наличка": "cash",
+                "cash": "cash", "безнал": "bank", "безналичные": "bank",
+                "счет": "bank", "счёт": "bank", "bank": "bank",
+            }
+            kind = kinds.get(first)
+            if kind:
+                if len(tokens) < 2:
+                    return self.msg("🏦 Эмиссия",
+                                    "Укажи сумму со знаком: `+100000` или `-50000`.",
+                                    "e74c3c")
+                raw = tokens[1]
+            else:
+                kind, raw = "cash", tokens[0]
+            amount = num(raw)
+            if amount == 0:
+                return self.msg("🏦 Эмиссия", "Сумма должна быть не равна нулю.",
+                                "e74c3c")
+            try:
+                rec = self.emit_money(kind, amount, admin=admin)
+            except (ValueError, TreasuryError) as e:
+                return self.msg("🏦 Эмиссия", str(e), "e74c3c")
+            word = "наличных" if kind == "cash" else "безналичных"
+            if rec["amount"] > 0:
+                title, color = f"🏦 Эмиссия {word}", "2ecc71"
+                desc = f"Выпущено **{fmt(rec['amount'])}** {word}."
+            else:
+                title, color = f"🔥 Изъятие {word}", "e74c3c"
+                desc = f"Изъято **{fmt(-rec['amount'])}** {word}."
+            desc += (f"\nНаличные: **{fmt_signed(rec['cash'])}** · "
+                     f"безнал: **{fmt_signed(rec['bank'])}**\n"
+                     f"Всего выпущено: **{fmt_signed(rec['total'])}**\n"
+                     f"Денежная масса: **{fmt(rec['money'])}** · "
+                     f"инфляция: **{n2(rec['infl'])}%**\n"
+                     f"Казна-бюджет: **{fmt(rec['gov'])}**")
+            return self.msg(title, desc, color)
+        if a1 in ("статья", "статьи", "article", "articles", "бюджет"):
+            tokens = args[1:]
+            if not tokens:
+                return self.budget_card(guild_id)
+            action = tokens[0].lower()
+            rest = tokens[1:]
+            try:
+                if action in ("добавить", "создать", "add"):
+                    art = self.create_article(" ".join(rest), admin=admin,
+                                              guild_id=guild_id)
+                    return self.msg("📊 Статья создана",
+                                    f"**{art['title']}** · "
+                                    "выделить: `!цб статья выделить "
+                                    f"{art['title']} <сумма>`", "2ecc71")
+                if action in ("выделить", "пополнить", "allocate"):
+                    if len(rest) < 2 or try_num(rest[-1]) is None:
+                        return self.msg("📊 Статья",
+                                        "`!цб статья выделить <название> <сумма>`",
+                                        "e74c3c")
+                    rec = self.allocate_article(
+                        " ".join(rest[:-1]), rest[-1], admin=admin,
+                        guild_id=guild_id)
+                    return self.msg("📊 Средства выделены",
+                                    f"**{rec['article']['title']}** → "
+                                    f"**{fmt(rec['amount'])}**\n"
+                                    f"Казна: **{fmt(rec['gov'])}** · "
+                                    f"в статьях: **{fmt(rec['budget'])}**",
+                                    "2ecc71")
+                if action in ("снять", "вернуть", "withdraw"):
+                    if not rest:
+                        return self.msg("📊 Статья",
+                                        "`!цб статья снять <название> [сумма|все]`",
+                                        "e74c3c")
+                    amount = None
+                    name = rest
+                    if len(rest) >= 2 and try_num(rest[-1]) is not None:
+                        amount = rest[-1]
+                        name = rest[:-1]
+                    rec = self.withdraw_article(
+                        " ".join(name), amount, admin=admin,
+                        guild_id=guild_id)
+                    return self.msg("📊 Средства возвращены",
+                                    f"**{rec['article']['title']}** → "
+                                    f"**{fmt(rec['amount'])}**\n"
+                                    f"Казна: **{fmt(rec['gov'])}** · "
+                                    f"в статьях: **{fmt(rec['budget'])}**",
+                                    "2ecc71")
+                if action in ("расход", "потратить", "spend"):
+                    if len(rest) < 2 or try_num(rest[-1]) is None:
+                        return self.msg("📊 Статья",
+                                        "`!цб статья расход <название> <сумма>`",
+                                        "e74c3c")
+                    rec = self.spend_article(
+                        " ".join(rest[:-1]), rest[-1], admin=admin,
+                        guild_id=guild_id)
+                    return self.msg("📊 Расход из статьи",
+                                    f"**{rec['article']['title']}** → "
+                                    f"**{fmt(rec['amount'])}**\n"
+                                    f"Остаток: **{fmt(rec['article']['balance'])}**",
+                                    "e67e22")
+                if action in ("удалить", "delete"):
+                    rec = self.delete_article(" ".join(rest), admin=admin,
+                                              guild_id=guild_id)
+                    extra = (f"\nВ казну возвращено: **{fmt(rec['returned'])}**"
+                             if rec["returned"] else "")
+                    return self.msg("📊 Статья удалена",
+                                    f"**{rec['article'].get('title', '')}**{extra}",
+                                    "e74c3c")
+            except (BudgetError, ValueError) as e:
+                return self.msg("📊 Статья", str(e), "e74c3c")
+            return self.msg("📊 Статья",
+                            "`!цб статья` — список\n"
+                            "`!цб статья добавить <название>`\n"
+                            "`!цб статья выделить <название> <сумма>`\n"
+                            "`!цб статья снять <название> [сумма]`\n"
+                            "`!цб статья расход <название> <сумма>`\n"
+                            "`!цб статья удалить <название>`",
+                            "e74c3c")
         if a1 == "миграция":
             n = self.migrate()
             return self.msg("Миграция", f"Перенесено полей: {n}.\n"
@@ -1962,9 +2535,7 @@ class Economy:
             self.d["pop"] = int(num(a2))
             self.save()
             return self.msg("Население", f"Установлено: {n0(self.d['pop'])}", "3498db")
-        if not page and len(a1) == 1 and a1 in "01234567":
-            page = int(a1)
-        return self.render(page, guild_id=guild_id)
+        return self.render(guild_id=guild_id, role_ids=role_ids)
 
 
 def main():
@@ -1976,8 +2547,9 @@ def main():
         if r["footer"]:
             print(r["footer"])
         return
-    print("Госбюджет. Команды: !цб, !цб 1..7, !цб ко, !цб люди, "
-          "!цб рп key val, !цб казна +N|-N, !цб миграция, !цб население N, exit")
+    print("Госбюджет. Команды: !цб, !цб ко, !цб люди, !цб рп key val, "
+          "!цб казна +N|-N, !цб эмиссия наличные|безнал +N|-N, "
+          "!цб статья, !цб миграция, !цб население N, exit")
     while True:
         try:
             line = input("> ").strip()

@@ -12,7 +12,7 @@ import events
 import market
 import settings
 from economy import (AccountError, Economy, InsufficientFunds, PartyError,
-                     TreasuryError, WalletError)
+                     TreasuryError, WalletError, WorkError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -120,6 +120,28 @@ class WorkBonusTaxTest(Base):
         self.assertAlmostEqual(after, before)
         self.assertEqual(self.eco.treasury_balance(), 100000 - 2000 - 500)
 
+    def test_work_role_gate_and_salary_range(self):
+        self.eco.set_work_roles(GID, [111])
+        with self.assertRaises(WorkError):
+            self.eco.work(UID, GID, roles=[222])
+        rec = self.eco.work(UID, GID, roles=[111])
+        self.assertEqual(rec["salary"], 2000)
+        self.assertEqual(rec["work_roles"], [111])
+        self.eco.set_work_roles(GID, [])
+        with self.assertRaises(WorkError):
+            self.eco.work(UID, GID, roles=[111])
+        self.eco.clear_work_roles(GID)
+        self.eco.work(UID, GID, roles=[])
+        self.eco.set_setting(GID, "работа.минимум", 1000)
+        self.eco.set_setting(GID, "работа.максимум", 1500)
+        for _ in range(5):
+            salary = self.eco.work(UID, GID, roles=[])["salary"]
+            self.assertGreaterEqual(salary, 1000)
+            self.assertLessEqual(salary, 1500)
+        self.eco.set_setting(GID, "работа.минимум", 3000)
+        self.assertGreaterEqual(
+            self.eco.setting(GID, "работа.максимум"), 3000)
+
     def test_bonus_streak_and_cooldown(self):
         self.eco.set_setting(GID, "бонус.сумма", 1000)
         rec = self.eco.claim_bonus(UID, GID)
@@ -160,8 +182,10 @@ class WorkBonusTaxTest(Base):
         self.assertIn("зарплаты", card)
         self.assertIn("2 000", card)
         budget = self.eco.render(6, guild_id=GID)["description"]
-        self.assertIn("Из казны: зарплаты", budget)
-        self.assertIn("бонусы", budget)
+        self.assertIn("Зарплаты: остаток", budget)
+        self.assertIn("расход **2 000", budget)
+        self.assertIn("Бонусы: остаток", budget)
+        self.assertIn("расход **500", budget)
 
     def test_tax_collects_from_cash_first(self):
         gov = self.eco.d["cfg"]["gov"]
@@ -479,6 +503,10 @@ class SettingsTest(unittest.TestCase):
                          "аукцион.длительность")
         self.assertEqual(settings.resolve_value_key("событие часы"),
                          "событие.длительность")
+        self.assertEqual(settings.resolve_value_key("работа минимум"),
+                         "работа.минимум")
+        self.assertEqual(settings.resolve_value_key("зарплата максимум"),
+                         "работа.максимум")
 
     def test_new_commands_resolve(self):
         self.assertEqual(settings.resolve_command_key("кредит"), "кредит")
@@ -488,8 +516,14 @@ class SettingsTest(unittest.TestCase):
                          "аукцион.управление")
         self.assertEqual(settings.resolve_command_key("событие старт"),
                          "событие.управление")
+        self.assertEqual(settings.resolve_command_key("работа роли"),
+                         "работа.управление")
+        self.assertEqual(settings.resolve_command_key("работа.минимум"),
+                         "работа.управление")
         self.assertEqual(settings.default_level("аукцион"), "все")
         self.assertEqual(settings.default_level("событие.управление"),
+                         "регулятор")
+        self.assertEqual(settings.default_level("работа.управление"),
                          "регулятор")
 
     def test_settings_coerce_new_values(self):
