@@ -4,5 +4,6 @@ __pycache__/
 venv/
 .env
 data/gov_data.json
+data/*.lock
 .idea/
 .vscode/

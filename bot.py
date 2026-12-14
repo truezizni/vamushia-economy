@@ -7,6 +7,7 @@ import asyncio
 import os
 import random
 import re
+import socket
 import time
 from pathlib import Path
 
@@ -30,6 +31,10 @@ BANK_BIND_ROLE = int(os.getenv("BANK_BIND_ROLE_ID", "1571182027246669914"))
 BANKRUPT_ROLE = int(os.getenv("BANKRUPT_ROLE_ID", "1571181686530773163"))
 RESIDENCE_ROLE_ID = int(os.getenv("RESIDENCE_ROLE_ID") or 0)
 RESIDENCE_ROLE_NAME = os.getenv("RESIDENCE_ROLE_NAME", "ВНЖ")
+
+BOT_VERSION = "2.1.0"
+BOT_STARTED = time.time()
+INSTANCE_ID = f"{socket.gethostname()}:{os.getpid()}"
 
 
 def _env_ints(name: str) -> set[int]:
@@ -77,10 +82,12 @@ HELP_PAGES = [
      "**📌 Важно**\n"
      "• Банкротам запрещены все экономические операции.\n"
      "• Кнопки живут 15 минут: после рестарта открой сообщение заново.\n"
-     "• ID компании — 13 символов, виден в `!бизреестр`.\n\n"
+     "• ID компании — 13 символов, виден в `!бизреестр`.\n"
+     "• Если на команду отвечают два окна — запущено две копии бота: `!версия` покажет экземпляр.\n\n"
      "**📖 Разделы помощи**\n"
      "`!хелп` — этот гайд\n"
-     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп партии` · `!хелп кредиты` · `!хелп аукцион` · `!хелп магазин` · `!хелп рег` · `!хелп настройки`"),
+     "`!хелп старт` · `!хелп бюджет` · `!хелп баланс` · `!хелп бизнес` · `!хелп биржа` · `!хелп внж` · `!хелп партии` · `!хелп кредиты` · `!хелп аукцион` · `!хелп магазин` · `!хелп рег` · `!хелп настройки`\n"
+     "`!версия` — версия, экземпляр, путь к данным и диагностика дублей"),
     ("budget", "🏛 Госбюджет", "3498db",
      "**`!цб`** — единый дашборд из 7 блоков без страниц\n"
      "курс и инфляция · ВВП и ППС · реальная зарплата · эмиссия · "
@@ -395,6 +402,18 @@ def can_use(eco: Economy, member, key: str) -> bool:
     if level == "регулятор":
         return is_regulator(member, eco)
     return False
+
+
+def command_nonce(ctx, prefix: str) -> str | None:
+    """Одинаковый nonce у всех копий бота для одного сообщения-команды.
+
+    Discord вернёт уже созданный ответ вместо второго, если команду
+    одновременно обработали две копии бота с одним токеном.
+    """
+    message_id = getattr(getattr(ctx, "message", None), "id", None)
+    if not isinstance(message_id, int):
+        return None
+    return f"{prefix}:{message_id}"[:25]
 
 
 def to_embed(resp: dict) -> discord.Embed:
@@ -737,6 +756,7 @@ class Gov(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.eco = Economy(DATA)
+        self._tasks = set()
 
     @staticmethod
     def _command_keys(ctx, key):
@@ -830,8 +850,49 @@ class Gov(commands.Cog):
             e.add_field(name="💰 Последний оклад",
                         value=f"<@&{last_salary['role']}> · **+{fmt(last_salary['amount'])}**",
                         inline=True)
-        e.set_footer(text="Государственная банковская система")
+        e.set_footer(text=f"Государственная банковская система · v{BOT_VERSION}")
         return e
+
+    async def _cleanup_stale_balance(self, ctx, sent):
+        """Убирает второй ответ на `!баланс` от старой копии бота.
+
+        Старые версии не ставили версию в футер и отправляли сообщение
+        со случайным nonce, поэтому Discord не склеивал их ответы.
+        """
+        user = getattr(self.bot, "user", None)
+        channel = getattr(ctx, "channel", None)
+        if user is None or channel is None or not hasattr(channel, "history"):
+            return
+        if not getattr(ctx, "guild", None):
+            return
+        name = (getattr(ctx.author, "display_name", "")
+                or getattr(ctx.author, "name", "") or "").upper()
+        marker = f"v{BOT_VERSION}"
+        for pause in (1.2, 1.8):
+            await asyncio.sleep(pause)
+            try:
+                async for msg in channel.history(limit=20, after=ctx.message):
+                    if msg.id == getattr(sent, "id", None):
+                        continue
+                    if msg.author.id != user.id or not msg.embeds:
+                        continue
+                    embed = msg.embeds[0]
+                    footer = (embed.footer.text or "") if embed.footer else ""
+                    if marker in footer:
+                        continue
+                    if "Финансовый профиль" not in (embed.description or ""):
+                        continue
+                    if name and (embed.title or "").casefold() != name.casefold():
+                        continue
+                    try:
+                        await msg.delete()
+                        print(f"Удалён дубль !баланс от старой копии бота: {msg.id}",
+                              flush=True)
+                    except (discord.NotFound, discord.Forbidden,
+                            discord.HTTPException):
+                        pass
+            except (discord.Forbidden, discord.HTTPException):
+                return
 
     def bank_picker_embed(self, member, switch: bool) -> discord.Embed:
         action = "Смена банка" if switch else "Привязка банка"
@@ -1307,6 +1368,42 @@ class Gov(commands.Cog):
             page = HELP_ALIASES.get(key, 0)
         await ctx.send(embed=help_embed(page), view=HelpView(page))
 
+    @commands.command(name="версия", aliases=["бот"])
+    async def version_cmd(self, ctx):
+        data = Path(DATA)
+        exists = data.exists()
+        accounts = self.eco.d.get("accounts", {})
+        jobs = self.eco.d.get("jobs", [])
+        if not isinstance(accounts, dict):
+            accounts = {}
+        if not isinstance(jobs, list):
+            jobs = []
+        data_line = f"Данные: `{data}`"
+        if exists:
+            stat = data.stat()
+            data_line += (f" · {stat.st_size / 1024:.1f} КБ · "
+                          f"{time.strftime('%d.%m %H:%M:%S', time.localtime(stat.st_mtime))}")
+        else:
+            data_line += " · файла ещё нет"
+        gov_data = bool(os.getenv("GOV_DATA"))
+        lines = [
+            f"Версия: **v{BOT_VERSION}**",
+            f"Экземпляр: `{INSTANCE_ID}`",
+            f"Аптайм: **{fmt_wait(time.time() - BOT_STARTED)}**",
+            data_line,
+            "GOV_DATA: " + ("задан" if gov_data else
+                             "**не задан** — на Railway нужен volume"),
+            f"Аккаунтов: **{len(accounts)}** · выплат в журнале: **{len(jobs)}**",
+        ]
+        if ctx.guild:
+            salary_roles = [cfg for cfg in self.eco.work_role_configs(ctx.guild.id).values()
+                            if num(cfg.get("amount")) > 0]
+            lines.append(f"Окладов на сервере: **{len(salary_roles)}**")
+        e = discord.Embed(title="🤖 Бот экономики", color=0x3498DB,
+                          description="\n".join(lines))
+        e.set_footer(text="Два ответа на одну команду = запущено несколько копий бота")
+        await ctx.send(embed=e)
+
     @commands.command(name="цб")
     async def cb(self, ctx, *, args: str = ""):
         if not can_use(self.eco, ctx.author, "цб"):
@@ -1362,8 +1459,14 @@ class Gov(commands.Cog):
 
     @commands.command(name="баланс")
     async def balance(self, ctx):
-        await ctx.send(embed=self.balance_embed(ctx.author),
-                       view=BalanceView(self, ctx.author))
+        sent = await ctx.send(embed=self.balance_embed(ctx.author),
+                              view=BalanceView(self, ctx.author),
+                              nonce=command_nonce(ctx, "bal"))
+        if (getattr(self.bot, "user", None) is not None
+                and getattr(ctx, "channel", None) is not None):
+            task = asyncio.create_task(self._cleanup_stale_balance(ctx, sent))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
     @commands.command(name="перевод", aliases=["перевести", "пей", "pay"])
     async def transfer_cmd(self, ctx, *, args: str = ""):
@@ -1528,8 +1631,11 @@ class Gov(commands.Cog):
                           description=(f"<@&{rec['role_id']}> · **+{fmt(rec['salary'])}**\n"
                                        f"Наличные: **{fmt(rec['cash'])}** · `!баланс`"))
         if rec["cooldown"]:
-            e.set_footer(text=f"Следующая выплата через {fmt_wait(rec['cooldown'])}")
-        await ctx.send(embed=e)
+            e.set_footer(text=(f"Следующая выплата через {fmt_wait(rec['cooldown'])}"
+                               f" · v{BOT_VERSION}"))
+        else:
+            e.set_footer(text=f"v{BOT_VERSION}")
+        await ctx.send(embed=e, nonce=command_nonce(ctx, "zp"))
 
     @commands.command(name="работа", aliases=["работать"])
     async def work(self, ctx, *, args: str = ""):
@@ -1633,9 +1739,9 @@ class Gov(commands.Cog):
                          f"остаток: **{fmt(rec['gov'])}**"))
         cooldown = rec["cooldown"]
         e.set_footer(text=(
-            f"Следующая работа через {fmt_wait(cooldown)}"
-            if cooldown else "Можно работать снова"))
-        await ctx.send(embed=e)
+            f"Следующая работа через {fmt_wait(cooldown)} · v{BOT_VERSION}"
+            if cooldown else f"Можно работать снова · v{BOT_VERSION}"))
+        await ctx.send(embed=e, nonce=command_nonce(ctx, "work"))
 
     @commands.command(name="бонус", aliases=["дейли", "ежедневно", "daily"])
     async def bonus(self, ctx):
@@ -3707,20 +3813,113 @@ def bot_token() -> str | None:
             or os.getenv("BOT_TOKEN"))
 
 
+class InstanceLock:
+    """Не даёт двум копиям бота одновременно работать с одним GOV_DATA.
+
+    Вторая копия ждёт освобождения файла и продолжает работу, когда первая
+    завершится. Блокировка снимается автоматически при выходе процесса.
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self._file = None
+
+    def _lock(self, fh):
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(self, fh):
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    def _holder(self) -> str:
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(1)
+                content = fh.read().decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
+        return f" ({content})" if content else ""
+
+    def acquire(self, wait=True, log=None, interval=2.0):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        last_notice = 0.0
+        while True:
+            fh = open(self.path, "a+b")
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            try:
+                self._lock(fh)
+            except OSError:
+                fh.close()
+                if not wait:
+                    return False
+                now = time.monotonic()
+                if log and now - last_notice >= 60:
+                    log(f"⚠️ Другой экземпляр бота уже запущен{self._holder()}. "
+                        f"Жду освобождения {self.path}…")
+                    last_notice = now
+                time.sleep(interval)
+                continue
+            try:
+                fh.seek(1)
+                fh.truncate()
+                holder = (f"{socket.gethostname()} · pid {os.getpid()} · "
+                          f"{time.strftime('%Y-%m-%d %H:%M:%S')}")
+                fh.write(holder.encode("utf-8"))
+                fh.flush()
+            except OSError:
+                pass
+            self._file = fh
+            return True
+
+    def release(self):
+        if self._file is None:
+            return
+        try:
+            self._unlock(self._file)
+        except OSError:
+            pass
+        finally:
+            self._file.close()
+            self._file = None
+
+
 async def main():
     token = bot_token()
     if not token:
         raise SystemExit("Не задан TOKEN (или DISCORD_TOKEN) в переменных окружения")
-    intents = discord.Intents.default()
-    intents.message_content = True
-    bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
+    lock = InstanceLock(Path(f"{DATA}.lock"))
+    lock.acquire(log=lambda text: print(text, flush=True))
+    try:
+        print(f"Бот экономики v{BOT_VERSION} · экземпляр {INSTANCE_ID} · "
+              f"данные: {DATA}", flush=True)
+        if not os.getenv("GOV_DATA"):
+            print("⚠️ GOV_DATA не задан: на Railway без volume состояние "
+                  "может потеряться при redeploy.", flush=True)
+        intents = discord.Intents.default()
+        intents.message_content = True
+        bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 
-    @bot.event
-    async def on_ready():
-        print(f"Вошёл как {bot.user} · серверов: {len(bot.guilds)}", flush=True)
+        @bot.event
+        async def on_ready():
+            print(f"Вошёл как {bot.user} · серверов: {len(bot.guilds)}", flush=True)
 
-    await bot.add_cog(Gov(bot))
-    await bot.start(token)
+        await bot.add_cog(Gov(bot))
+        await bot.start(token)
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":
