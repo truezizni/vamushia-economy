@@ -28,6 +28,7 @@ ADMIN_ROLE = int(os.getenv("ADMIN_ROLE_ID", "1571220473088581765"))
 OWNER_ROLE = int(os.getenv("OWNER_ROLE_ID", "1571167095713042492"))
 BANK_OWNER_ROLE = int(os.getenv("BANK_OWNER_ROLE_ID", "1571178543034142720"))
 BANK_BIND_ROLE = int(os.getenv("BANK_BIND_ROLE_ID", "1571182027246669914"))
+BANK_BIND_ROLE_NAME = os.getenv("BANK_BIND_ROLE_NAME", "Клиент банка")
 BANKRUPT_ROLE = int(os.getenv("BANKRUPT_ROLE_ID", "1571181686530773163"))
 RESIDENCE_ROLE_ID = int(os.getenv("RESIDENCE_ROLE_ID") or 0)
 RESIDENCE_ROLE_NAME = os.getenv("RESIDENCE_ROLE_NAME", "ВНЖ")
@@ -125,9 +126,11 @@ HELP_PAGES = [
     ("wallet", "💵 Баланс и счёт", "2ecc71",
      "**`!баланс`** — финансовый профиль:\n"
      "совокупный капитал, наличные, резерв, счёт, компании и портфель.\n"
+     "Показывает роль клиента банка и список ролей с окладом.\n"
      "Кнопки: «Привязать банк», «Сменить банк», «Отвязать банк».\n\n"
      "**`!банк`** — список банков с лицензией\n"
      "**`!банк создать <название> [@владелец]`** — создать банк (админ/регулятор)\n"
+     "**`!банк роль [@роль|сброс]`** — роль клиента банка (админ/регулятор)\n"
      "**`!счёт`** — справка по счёту\n"
      "**`!счёт открыть [ID банка]`** — открыть счёт; без ID — первый банк с лицензией\n"
      "**`!счёт закрыть`** — закрыть счёт (нулевой баланс, без долга)\n"
@@ -143,7 +146,7 @@ HELP_PAGES = [
      "**`!работа`** — случайная зарплата из статьи «Зарплаты»/казны\n"
      "**`!работа инфо`** — диапазон и кулдаун смены\n"
      "**`!зп`** или **`!зп @роль`** — забрать оклад наличными, проверить `!баланс`\n"
-     "**`!зп список`** — роли, оклады и сроки выплат\n"
+     "**`!зп список`** — все роли с окладом, суммы и сроки выплат\n"
      "**`!бонус`** — ежедневный бонус из казны, серия до ×2\n"
      "**`!перевод @человек <сумма>`** — перевод с комиссией 1%\n"
      "**`!топ`** — топ по капиталу; ещё `!топ наличные`, "
@@ -202,7 +205,8 @@ HELP_PAGES = [
      "**🔒 Только администрация**\n"
      "**`!выдать <сумма>`** — выдать деньги себе (из казны)\n"
      "**`!выдать @человек <сумма>`** — выдать другому (из казны)\n\n"
-     "Регуляторам доступны: `!цб`, `!арест`, `!налог`, `!банк создать`, "
+     "Регуляторам доступны: `!цб`, `!арест`, `!налог`, "
+     "`!банк создать`, `!банк роль`, "
      "админ-разделы `!бизреестр`, `!биржа`, `!магазин`, `!лотерея`, "
      "`!выборы`, `!аукцион`, `!событие`, "
      "`!внж цена/роль/выдать/забрать`."),
@@ -230,6 +234,7 @@ HELP_PAGES = [
      "`!настройки сброс` — всё для сервера\n\n"
      "Ключи: `кража.минимум`, `кража.шанс_макс`, `кража.шанс_мин`, "
      "`кража.штраф`, `кража.штраф_мин`, `внж.цена`, `внж.роль`, "
+     "`банк.роль`, "
      "`биржа.комиссия`, `биржа.сессия`, `выдать.максимум`, "
      "`партия.пошлина`, `перевод.комиссия`, `работа.зарплата`, "
      "`работа.минимум`, `работа.максимум`, "
@@ -628,12 +633,12 @@ class BankPickerView(discord.ui.View):
         key = (inter.data.get("values") or [""])[0]
         try:
             self.cog.eco.bind_account(self.member.id, key, switch=self.switch)
-            await self.cog.grant_bank_role(inter.user)
+            role = await self.cog.grant_bank_role(inter.user)
         except (AccountError, WalletError, ValueError) as e:
             return await inter.response.send_message(
                 embed=to_embed(err(str(e))), ephemeral=True)
         await inter.response.edit_message(
-            embed=self.cog.balance_embed(self.member),
+            embed=self.cog.balance_embed(self.member, bank_role=role),
             view=BalanceView(self.cog, self.member))
 
     async def _back(self, inter: discord.Interaction):
@@ -708,12 +713,12 @@ class BalanceView(discord.ui.View):
     async def _apply(self, inter: discord.Interaction, key: str, switch: bool):
         try:
             self.cog.eco.bind_account(self.member.id, key, switch=switch)
-            await self.cog.grant_bank_role(inter.user)
+            role = await self.cog.grant_bank_role(inter.user)
         except (AccountError, WalletError, ValueError) as e:
             return await inter.response.send_message(
                 embed=to_embed(err(str(e))), ephemeral=True)
         await inter.response.edit_message(
-            embed=self.cog.balance_embed(self.member),
+            embed=self.cog.balance_embed(self.member, bank_role=role),
             view=BalanceView(self.cog, self.member))
 
     async def _unbind(self, inter: discord.Interaction):
@@ -811,7 +816,28 @@ class Gov(commands.Cog):
             return
         await ctx.send(embed=to_embed(err(f"Ошибка команды: {error}")))
 
-    def balance_embed(self, member) -> discord.Embed:
+    def salary_roles_value(self, member) -> str | None:
+        """Список ролей с окладом для профиля: все роли, свои — со статусом."""
+        gid = str(getattr(getattr(member, "guild", None), "id", 0))
+        configs = self.eco.work_role_configs(gid)
+        paid = [(rid, cfg) for rid, cfg in configs.items()
+                if num(cfg.get("amount")) > 0]
+        if not paid:
+            return None
+        paid.sort(key=lambda item: (-num(item[1]["amount"]), item[0]))
+        member_roles = {role.id for role in getattr(member, "roles", None) or []}
+        lines = []
+        for rid, cfg in paid[:8]:
+            line = f"<@&{rid}> — **{fmt(cfg['amount'])}**"
+            if rid in member_roles:
+                wait = self.eco.work_role_wait(member.id, gid, rid)
+                line += (f" · через {fmt_wait(wait)}" if wait else " · доступно")
+            lines.append(line)
+        if len(paid) > 8:
+            lines.append(f"… и ещё {len(paid) - 8} · `!зп список`")
+        return "\n".join(lines)
+
+    def balance_embed(self, member, bank_role=None) -> discord.Embed:
         uid = member.id
         acc = self.eco.get_account(uid)
         cash = num(acc["cash"])
@@ -822,6 +848,11 @@ class Gov(commands.Cog):
             bank_name = self.eco._bank_name(acc["bank_id"]).split(" / ")[0]
         else:
             bank_name = "не привязан"
+        role = bank_role or self.bank_role_cached(member)
+        role_note = ""
+        if role and (bank_role is not None or any(
+                r.id == role.id for r in getattr(member, "roles", None) or [])):
+            role_note = f"\n🏷 {role.mention}"
         companies = len(business.owned_by(self.eco, uid))
         portfolio = self.eco.d.get("portfolios", {}).get(str(uid), {})
         positions = sum(1 for h in portfolio.values() if num(h.get("qty")) > 0)
@@ -839,7 +870,7 @@ class Gov(commands.Cog):
         e.add_field(name="💵 Наличные", value=f"**{fmt(cash)}**", inline=True)
         e.add_field(name="🔒 Резервный капитал", value=f"**{fmt(reserve)}**", inline=True)
         e.add_field(name="🏦 Банковский счёт",
-                    value=f"**{fmt(bank)}**\n{bank_name}", inline=True)
+                    value=f"**{fmt(bank)}**\n{bank_name}{role_note}", inline=True)
         e.add_field(name="🏢 Компаний", value=f"**{companies}**", inline=True)
         e.add_field(name="📊 Позиций в портфеле", value=f"**{positions}**", inline=True)
         gid = str(getattr(getattr(member, "guild", None), "id", 0))
@@ -850,6 +881,9 @@ class Gov(commands.Cog):
             e.add_field(name="💰 Последний оклад",
                         value=f"<@&{last_salary['role']}> · **+{fmt(last_salary['amount'])}**",
                         inline=True)
+        salary_value = self.salary_roles_value(member)
+        if salary_value:
+            e.add_field(name="💰 Оклады за роли", value=salary_value, inline=False)
         e.set_footer(text=f"Государственная банковская система · v{BOT_VERSION}")
         return e
 
@@ -903,23 +937,97 @@ class Gov(commands.Cog):
                          "Выбери банк с действующей лицензией из списка ниже.\n"
                          "Баланс счёта сохранится."))
 
-    async def grant_bank_role(self, member) -> None:
-        if not isinstance(member, discord.Member) or has_role(member, BANK_BIND_ROLE):
-            return
+    def bank_role_cached(self, member):
+        """Роль клиента банка из кэша сервера — для !баланс без async-запросов."""
+        guild = getattr(member, "guild", None)
+        if not guild:
+            return None
+        getter = getattr(guild, "get_role", None)
+        configured = self.eco.setting(getattr(guild, "id", 0), "банк.роль")
+        if configured:
+            return getter(int(configured)) if getter else None
+        if BANK_BIND_ROLE and getter:
+            role = getter(BANK_BIND_ROLE)
+            if role:
+                return role
+        wanted = _norm_role_name(BANK_BIND_ROLE_NAME)
+        for role in getattr(guild, "roles", None) or []:
+            if _norm_role_name(getattr(role, "name", "")) == wanted:
+                return role
+        return None
+
+    async def resolve_bank_role(self, guild, create=True):
+        """Настроенная роль клиента банка или авто-роль «Клиент банка»."""
+        if not guild:
+            return None
+        configured = self.eco.setting(guild.id, "банк.роль")
+        if configured:
+            role_id = int(configured)
+            role = guild.get_role(role_id)
+            if role:
+                return role
+            try:
+                return await guild.fetch_role(role_id)
+            except (discord.NotFound, discord.HTTPException, discord.Forbidden):
+                return None
+        if BANK_BIND_ROLE:
+            role = guild.get_role(BANK_BIND_ROLE)
+            if role:
+                return role
+        wanted = _norm_role_name(BANK_BIND_ROLE_NAME)
+        for role in getattr(guild, "roles", None) or []:
+            if _norm_role_name(getattr(role, "name", "")) == wanted:
+                return role
+        if not create:
+            return None
         try:
-            await member.add_roles(discord.Object(id=BANK_BIND_ROLE),
-                                   reason="экономика: банковский счёт привязан")
+            return await guild.create_role(
+                name=BANK_BIND_ROLE_NAME, color=discord.Color.green(),
+                reason="экономика: роль клиента банка")
         except (discord.HTTPException, discord.Forbidden):
-            pass
+            return None
+
+    async def grant_bank_role(self, member):
+        """Выдаёт роль клиента банка. Возвращает роль или None при ошибке."""
+        if not isinstance(member, discord.Member):
+            return None
+        guild = getattr(member, "guild", None)
+        role = await self.resolve_bank_role(guild) if guild else None
+        if role is None:
+            return None
+        if any(r.id == role.id for r in getattr(member, "roles", None) or []):
+            return role
+        try:
+            await member.add_roles(role, reason="экономика: банковский счёт привязан")
+        except (discord.HTTPException, discord.Forbidden):
+            return None
+        return role
+
+    async def remove_bank_roles(self, member) -> None:
+        """Снимает роль клиента банка при закрытии счёта."""
+        if not isinstance(member, discord.Member):
+            return
+        guild = getattr(member, "guild", None)
+        if not guild:
+            return
+        ids = {BANK_BIND_ROLE} if BANK_BIND_ROLE else set()
+        configured = self.eco.setting(getattr(guild, "id", 0), "банк.роль")
+        if configured:
+            ids.add(int(configured))
+        wanted = _norm_role_name(BANK_BIND_ROLE_NAME)
+        targets = [role for role in getattr(member, "roles", None) or []
+                   if role.id in ids
+                   or _norm_role_name(getattr(role, "name", "")) == wanted]
+        for role in targets:
+            try:
+                await member.remove_roles(
+                    role, reason="экономика: банковский счёт закрыт")
+            except (discord.HTTPException, discord.Forbidden):
+                pass
 
     async def close_account_for(self, member) -> str:
         bank = self.eco.close_account(member.id)
-        if isinstance(member, discord.Member) and has_role(member, BANK_BIND_ROLE):
-            try:
-                await member.remove_roles(discord.Object(id=BANK_BIND_ROLE),
-                                          reason="экономика: банковский счёт закрыт")
-            except (discord.HTTPException, discord.Forbidden):
-                pass
+        await self.remove_bank_roles(member)
         return bank
 
     async def grant_residence_role(self, member, guild) -> bool:
@@ -993,6 +1101,7 @@ class Gov(commands.Cog):
         bonus = self.eco.setting(gid, "бонус.сумма")
         transfer_fee = self.eco.setting(gid, "перевод.комиссия")
         residence_role = self.eco.setting(gid, "внж.роль")
+        bank_role = self.eco.setting(gid, "банк.роль")
         loan_rate = self.eco.setting(gid, "кредит.ставка")
         loan_limit = self.eco.setting(gid, "кредит.лимит")
         dep_rate = self.eco.setting(gid, "вклад.ставка")
@@ -1012,6 +1121,8 @@ class Gov(commands.Cog):
                 f"⏱ Кулдаун кражи: **{fmt_wait(cooldown) if cooldown else 'нет'}**\n"
                 f"🛂 ВНЖ: **{fmt(price)}** · роль "
                 f"**{settings.format_value('внж.роль', residence_role)}**\n"
+                f"🏦 Банк: роль клиента "
+                f"**{settings.format_value('банк.роль', bank_role)}**\n"
                 f"📊 Биржа: комиссия **{commission:g}%**, сессия **{days} дн.**\n"
                 f"🏛 Налог: **{tax_rate:g}%** · зарплата "
                 f"**{fmt(salary_min)}–{fmt(salary_max)}** · "
@@ -1542,25 +1653,39 @@ class Gov(commands.Cog):
 
     async def salary_list(self, ctx):
         gid = ctx.guild.id
-        member_roles = {role.id for role in ctx.author.roles}
+        configs = self.eco.work_role_configs(gid)
+        member_roles = {role.id for role in getattr(ctx.author, "roles", None) or []}
+        paid = [(rid, cfg) for rid, cfg in configs.items()
+                if num(cfg.get("amount")) > 0]
+        paid.sort(key=lambda item: (-num(item[1]["amount"]), item[0]))
+        mine = sum(1 for rid, _ in paid if rid in member_roles)
         lines = []
-        for rid, cfg in self.eco.work_role_configs(gid).items():
+        if paid:
+            lines.append(f"Окладов: **{len(paid)}** · доступно тебе: **{mine}**\n")
+        for rid, cfg in paid:
             mention = self._role_mentions(ctx.guild, [rid])
-            if not cfg["amount"]:
-                lines.append(f"{mention} — оклад не задан")
-                continue
             cd = fmt_wait(cfg["cooldown"]) if cfg["cooldown"] else "нет"
             line = f"{mention} — **{fmt(cfg['amount'])}** · кулдаун: {cd}"
             if rid in member_roles:
                 wait = self.eco.work_role_wait(ctx.author.id, gid, rid)
-                line += f" · через {fmt_wait(wait)}" if wait else " · доступно"
+                line += (f" · ⏳ через {fmt_wait(wait)}" if wait
+                         else " · ✅ доступно")
             lines.append(line)
+        legacy = [(rid, cfg) for rid, cfg in configs.items()
+                  if num(cfg.get("amount")) <= 0]
+        if legacy:
+            if paid:
+                lines.append("")
+            lines.append("**Без оклада**")
+            for rid, _ in legacy:
+                lines.append(self._role_mentions(ctx.guild, [rid]))
         if not lines:
-            lines.append("Оклады пока не назначены.")
+            lines.append("Оклады пока не назначены.\n"
+                         "Админ: `!зп добавить @роль 2500 2д`.")
         for start in range(0, len(lines), 20):
             e = discord.Embed(title="💰 Зарплаты за роли", color=0x2ECC71,
                               description="\n".join(lines[start:start + 20]))
-            e.set_footer(text="!зп — наибольший оклад · !зп @роль — конкретная роль")
+            e.set_footer(text="!зп — забрать лучший оклад · !зп @роль — конкретная роль")
             await ctx.send(embed=e)
 
     @staticmethod
@@ -1896,8 +2021,65 @@ class Gov(commands.Cog):
                 title="🏦 Банки", color=0xF1C40F,
                 description=("`!банк` — список банков с лицензией\n"
                              "`!банк создать <название> [@владелец]` — создать банк (админ/регулятор)\n"
+                             "`!банк роль [@роль|сброс]` — роль клиента банка (админ/регулятор)\n"
                              "`!счёт открыть [ID]` — открыть счёт\n"
                              "`!баланс` — профиль и кнопки банка")))
+        if sub in ("роль", "role"):
+            if not can_use(self.eco, ctx.author, "банк.роль"):
+                return await ctx.send(embed=to_embed(err(
+                    "⛔ Нет доступа к настройке роли банка.")))
+            if not ctx.guild:
+                return await ctx.send(embed=to_embed(err(
+                    "Роль клиента банка настраивается только на сервере.")))
+            gid = ctx.guild.id
+            current = self.eco.setting(gid, "банк.роль")
+            text = rest.strip()
+            if not text:
+                role = await self.resolve_bank_role(ctx.guild, create=False)
+                if current:
+                    shown = (role.mention if role
+                             else f"<@&{current}> · роль не найдена")
+                elif role:
+                    shown = f"{role.mention} (авто)"
+                else:
+                    shown = "авто · будет создана при привязке банка"
+                return await ctx.send(embed=discord.Embed(
+                    title="🏦 Роль клиента банка", color=0xF1C40F,
+                    description=(f"Сейчас: **{shown}**\n\n"
+                                 "Выдаётся при привязке банка и снимается "
+                                 "при закрытии счёта.\n"
+                                 "Изменить: `!банк роль @роль` или "
+                                 "`!банк роль <ID>`\n"
+                                 "Сбросить в авто: `!банк роль сброс`")))
+            mentions = getattr(ctx.message, "role_mentions", None) or []
+            value = str(mentions[0].id) if mentions else text
+            try:
+                new = self.eco.set_setting(gid, "банк.роль", value)
+            except (ValueError, KeyError) as e:
+                return await ctx.send(embed=to_embed(err(str(e))))
+            if new and not ctx.guild.get_role(new):
+                try:
+                    await ctx.guild.fetch_role(new)
+                except (discord.NotFound, discord.HTTPException,
+                        discord.Forbidden):
+                    if current:
+                        self.eco.set_setting(gid, "банк.роль", current)
+                    else:
+                        self.eco.reset_setting(gid, "банк.роль")
+                    return await ctx.send(embed=to_embed(err(
+                        f"Роль <@&{new}> не найдена на сервере.")))
+            if new:
+                desc = (f"Роль **{settings.format_value('банк.роль', new)}** "
+                        "будет выдаваться клиентам банка.\n\n"
+                        "Убедись, что роль бота выше этой роли.")
+            else:
+                role = await self.resolve_bank_role(ctx.guild, create=False)
+                desc = ("Режим **авто**.\nСейчас используется: "
+                        + (role.mention if role
+                           else "будет создана при привязке банка"))
+            return await ctx.send(embed=discord.Embed(
+                title="🏦 Роль клиента банка обновлена", color=0x2ECC71,
+                description=desc))
         if sub in ("создать", "открыть"):
             if not can_use(self.eco, ctx.author, "банк.создать"):
                 return await ctx.send(embed=to_embed(err(
@@ -3600,6 +3782,7 @@ class Gov(commands.Cog):
                          "`!счёт пополнить <сумма|все>` — внести наличные\n"
                          "`!счёт снять <сумма|все>` — снять со счёта\n"
                          "`!счёт закрыть` — закрыть счёт\n\n"
+                         "Роль клиента банка: `!банк роль`\n"
                          "Профиль и кнопки банка: `!баланс`"))
         e.set_footer(text="Государственная банковская система")
         await ctx.send(embed=e)
@@ -3625,10 +3808,18 @@ class Gov(commands.Cog):
             self.eco.bind_account(ctx.author.id, bank["key"])
         except AccountError as e:
             return await ctx.send(embed=to_embed(err(str(e))))
-        await self.grant_bank_role(ctx.author)
+        role = await self.grant_bank_role(ctx.author)
+        lines = [f"Банк: **{bank['name'].split(' / ')[0]}**",
+                 "Счёт привязан к профилю."]
+        if role:
+            lines.append(f"🏷 Роль клиента банка: {role.mention}")
+        else:
+            lines.append("⚠️ Роль клиента не выдана: проверь право "
+                         "«Управлять ролями» и позицию роли бота "
+                         "или задай её через `!банк роль @роль`.")
         await ctx.send(embed=discord.Embed(
             title="🏦 Счёт открыт", color=0x2ECC71,
-            description=f"Банк: **{bank['name'].split(' / ')[0]}**\nСчёт привязан к профилю."))
+            description="\n".join(lines)))
 
     @account.command(name="закрыть")
     async def account_close(self, ctx):

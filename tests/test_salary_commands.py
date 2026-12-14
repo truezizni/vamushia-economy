@@ -64,6 +64,8 @@ class SalaryCommandsTest(unittest.IsolatedAsyncioTestCase):
             fields = {field.name: field.value for field in balance.fields}
             self.assertIn("2 500 в.р.", fields["💵 Наличные"])
             self.assertIn(role.mention, fields["💰 Последний оклад"])
+            self.assertIn(role.mention, fields["💰 Оклады за роли"])
+            self.assertIn("2 500 в.р.", fields["💰 Оклады за роли"])
             self.assertIn(f"v{bot.BOT_VERSION}", balance.footer.text)
             self.assertEqual(balance_ctx.send.await_args.kwargs["nonce"], "bal:9001")
             version = shown(await invoke("версия"))

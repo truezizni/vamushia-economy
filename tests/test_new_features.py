@@ -580,6 +580,10 @@ class SettingsTest(unittest.TestCase):
                          "работа.минимум")
         self.assertEqual(settings.resolve_value_key("зарплата максимум"),
                          "работа.максимум")
+        self.assertEqual(settings.resolve_value_key("банк роль"),
+                         "банк.роль")
+        self.assertEqual(settings.resolve_value_key("bank.role"),
+                         "банк.роль")
 
     def test_new_commands_resolve(self):
         self.assertEqual(settings.resolve_command_key("кредит"), "кредит")
@@ -598,12 +602,18 @@ class SettingsTest(unittest.TestCase):
                          "регулятор")
         self.assertEqual(settings.default_level("работа.управление"),
                          "регулятор")
+        self.assertEqual(settings.resolve_command_key("банк роль"),
+                         "банк.роль")
+        self.assertEqual(settings.default_level("банк.роль"), "регулятор")
 
     def test_settings_coerce_new_values(self):
         self.assertEqual(settings.coerce_value("кредит.ставка", "12,5"), 12.5)
         self.assertEqual(settings.coerce_value("вклад.ставка", "0.5"), 0.5)
         with self.assertRaises(ValueError):
             settings.coerce_value("кредит.лимит", "-1")
+        self.assertEqual(settings.coerce_value("банк.роль", "<@&555>"), 555)
+        self.assertEqual(settings.coerce_value("банк.роль", "сброс"), 0)
+        self.assertEqual(settings.format_value("банк.роль", 0), "авто")
 
 
 if __name__ == "__main__":
