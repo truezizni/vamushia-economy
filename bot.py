@@ -18,8 +18,8 @@ import events
 import market
 import settings
 from economy import (AccountError, Economy, InsufficientFunds, PartyError,
-                     ResidenceError, WalletError, fmt, fmt_wait, num,
-                     parse_amount)
+                     ResidenceError, WalletError, WorkCooldown, fmt, fmt_wait,
+                     num, parse_amount)
 
 DATA = Path(os.getenv("GOV_DATA") or (Path(__file__).resolve().parent / "data" / "gov_data.json"))
 ADMIN_ROLE = int(os.getenv("ADMIN_ROLE_ID", "1571220473088581765"))
@@ -132,19 +132,20 @@ HELP_PAGES = [
      "• по умолчанию: минимум 100 в.р., шанс 70% → 30%, кулдаун 10 минут\n"
      "• при провале компенсация жертве: 25% суммы, минимум 100 в.р. (наличные → счёт)\n\n"
      "**💼 Доходы и переводы**\n"
-     "**`!работа`** — зарплата из статьи «Зарплаты»/казны, кулдаун 4 часа\n"
-     "**`!работа инфо`** — диапазон, роли, кулдаун и твой доступ\n"
-     "**`!работа роли`** — кто может получать зарплату\n"
+     "**`!работа`** — случайная зарплата из статьи «Зарплаты»/казны\n"
+     "**`!работа инфо`** — диапазон, роли, оклады, кулдаун и твой доступ\n"
+     "**`!работа роли`** — роли, оклады и кулдауны\n"
      "**`!бонус`** — ежедневный бонус из казны, серия до ×2\n"
      "**`!перевод @человек <сумма>`** — перевод с комиссией 1%\n"
      "**`!топ`** — топ по капиталу; ещё `!топ наличные`, "
      "`!топ компании`, `!топ партии`\n\n"
      "**🔒 Настройка работы**\n"
-     "**`!работа минимум <сумма>`** · **`!работа максимум <сумма>`**\n"
+     "**`!работа минимум <сумма>`** · **`!работа максимум <сумма>`** — общий диапазон\n"
      "**`!работа сумма <сумма>`** — фиксированная зарплата\n"
-     "**`!работа кулдаун <4ч|0>`** — кулдаун\n"
-     "**`!работа роль @роль`** · **`!работа роль удалить @роль`**\n"
-     "**`!работа роли сброс`** — разрешить всем"),
+     "**`!работа кулдаун <4ч|0>`** — кулдаун общего диапазона\n"
+     "**`!работа роль @роль <сумма> [кулдаун]`** — оклад роли\n"
+     "**`!работа роль удалить @роль`** · **`!работа роли сброс`**\n"
+     "Если роли не настроены, работать могут все"),
     ("business", "🏢 Бизнес", "9b59b6",
      "**`!бизреестр`** — реестр компаний\n"
      "**`!бизреестр <страница>`** — страница реестра\n"
@@ -509,10 +510,12 @@ async def apply_events(guild, eco: Economy, ev: dict) -> None:
             await sync_owner_roles(guild, eco, uid)
 
 
-def route_button(eco: Economy, cid: str, guild_id=None) -> tuple[dict, dict | None]:
+def route_button(eco: Economy, cid: str, guild_id=None,
+                 role_ids=None) -> tuple[dict, dict | None]:
     try:
         if cid.startswith("gov_page_"):
-            return eco.render(int(cid.rsplit("_", 1)[1]), guild_id=guild_id), None
+            return eco.render(int(cid.rsplit("_", 1)[1]), guild_id=guild_id,
+                              role_ids=role_ids), None
         if cid.startswith("reg:"):
             return business.registry(eco, int(cid.split(":")[1])), None
         if cid.startswith("act:"):
@@ -564,7 +567,10 @@ class ActionView(discord.ui.View):
                 await inter.response.send_message(
                     "⛔ Нет доступа к этому действию.", ephemeral=True)
                 return
-            resp, events = route_button(self.eco, cid, self.guild_id)
+            role_ids = [role.id for role in
+                        getattr(inter.user, "roles", []) or []]
+            resp, events = route_button(
+                self.eco, cid, self.guild_id, role_ids)
             if events:
                 await apply_events(inter.guild, self.eco, events)
             await inter.response.edit_message(embed=to_embed(resp), view=ActionView(self.eco, resp, self.guild_id))
@@ -759,6 +765,10 @@ class Gov(commands.Cog):
             return  # у вора свой кулдаун внутри Economy.steal
         gid = ctx.guild.id if ctx.guild else 0
         keys = self._command_keys(ctx, key)
+        # У самой работы свой кулдаун внутри Economy.work: он зависит
+        # от выбранной роли или общего диапазона.
+        if key == "работа" and len(keys) == 1:
+            return
         # У management-подкоманд свой кулдаун: не расходуем кулдаун
         # родительской команды на настройку (например, `!работа роли`).
         actions = [k for k in keys if k != key and k.endswith(".управление")]
@@ -903,8 +913,16 @@ class Gov(commands.Cog):
         salary_min = self.eco.setting(gid, "работа.минимум")
         salary_max = self.eco.setting(gid, "работа.максимум")
         salary_cd = self.eco.command_cooldown(gid, "работа")
-        work_roles = self.eco.work_roles(gid)
+        work_cfgs = self.eco.work_role_configs(gid)
         work_roles_on = self.eco.work_roles_configured(gid)
+        role_pays = [cfg["amount"] for cfg in work_cfgs.values()
+                     if cfg["amount"] > 0]
+        role_pay = ""
+        if role_pays:
+            role_pay = (f", оклады **{fmt(min(role_pays))}**"
+                        if min(role_pays) == max(role_pays)
+                        else f", оклады **{fmt(min(role_pays))}–"
+                             f"{fmt(max(role_pays))}**")
         bonus = self.eco.setting(gid, "бонус.сумма")
         transfer_fee = self.eco.setting(gid, "перевод.комиссия")
         residence_role = self.eco.setting(gid, "внж.роль")
@@ -931,7 +949,8 @@ class Gov(commands.Cog):
                 f"🏛 Налог: **{tax_rate:g}%** · зарплата "
                 f"**{fmt(salary_min)}–{fmt(salary_max)}** · "
                 f"кулдаун **{fmt_wait(salary_cd) if salary_cd else 'нет'}** · "
-                f"роли **{len(work_roles) if work_roles_on else 'все'}** · "
+                f"роли **{len(work_cfgs) if work_roles_on else 'все'}**"
+                f"{role_pay} · "
                 f"бонус **{fmt(bonus)}** · комиссия перевода **{transfer_fee:g}%**\n"
                 f"💸 Выдача: **{fmt(limit) if limit else 'без лимита'}**\n"
                 f"🎉 Партии: пошлина "
@@ -1390,35 +1409,60 @@ class Gov(commands.Cog):
         custom = (self.eco.has_setting(gid, "работа.минимум")
                   or self.eco.has_setting(gid, "работа.максимум"))
         cooldown = self.eco.command_cooldown(gid, "работа")
-        roles = self.eco.work_roles(gid)
+        configs = self.eco.work_role_configs(gid)
         configured = self.eco.work_roles_configured(gid)
         mult = events.salary_mult(self.eco, gid)
         salary = (f"**{fmt(minimum)}–{fmt(maximum)}**" if custom
                   else f"**{fmt(legacy)}**")
+        member_ids = {r.id for r in getattr(member, "roles", []) or []}
+        best_id, best = self.eco.best_work_role(gid, member_ids)
+        role_lines = []
+        for role_id, cfg in configs.items():
+            amount = cfg["amount"]
+            role_cd = cfg["cooldown"]
+            pay = f"**{fmt(amount)}**" if amount > 0 else "общий диапазон"
+            cd_text = fmt_wait(role_cd) if role_cd else "нет"
+            role_lines.append(
+                f"• {self._role_mentions(guild, [role_id])} — "
+                f"{pay}, кулдаун: **{cd_text}**")
+        access_note = ""
         if not configured:
             role_text = "**все** (проверка отключена)"
             access = "✅ можно"
-        elif not roles:
+        elif not configs:
             role_text = "**настроены, список пуст**"
             access = "⛔ нельзя"
         else:
-            role_text = self._role_mentions(guild, roles)
-            access = ("✅ можно" if member and any(
-                r.id in roles for r in getattr(member, "roles", []))
-                else "⛔ нет нужной роли")
+            role_text = "\n" + "\n".join(role_lines)
+            if member is None:
+                access = "—"
+            elif best:
+                access = "✅ можно"
+                access_note = (f" · {self._role_mentions(guild, [best_id])}: "
+                               f"**{fmt(best['amount'])}**")
+                wait = self.eco.work_role_wait(member.id, gid, best_id)
+                if wait:
+                    access_note += f", через **{fmt_wait(wait)}**"
+            elif member_ids & set(configs):
+                access = "✅ можно (общий диапазон)"
+            else:
+                access = "⛔ нет нужной роли"
         article = self.eco.article("зарплаты")
         lines = [
-            f"Зарплата за смену: {salary}",
+            f"Общий диапазон: {salary}",
+            f"Кулдаун общего диапазона: "
+            f"**{fmt_wait(cooldown) if cooldown else 'нет'}**",
             f"Событие: ×{mult:g}",
-            f"Кулдаун: **{fmt_wait(cooldown) if cooldown else 'нет'}**",
             f"Роли для зарплаты: {role_text}",
-            f"Твой доступ: **{access}**",
+            f"Твой доступ: **{access}**{access_note}",
             f"Статья «Зарплаты»: **{fmt(article['balance'])}**",
             f"Казна: **{fmt(self.eco.treasury_balance())}**",
         ]
         e = discord.Embed(title="💼 Работа и зарплата", color=0x2ECC71,
                           description="\n".join(lines))
-        e.set_footer(text="Настройка: !работа минимум|максимум|сумма|кулдаун|роль")
+        e.set_footer(text=(
+            "Настройка: !работа минимум|максимум|сумма|кулдаун|"
+            "роль @роль <сумма> [кулдаун]"))
         return e
 
     def work_changed_embed(self, guild, member, title, note) -> discord.Embed:
@@ -1507,33 +1551,96 @@ class Gov(commands.Cog):
                 f"Кулдаун работы: **{fmt_wait(seconds) if seconds else 'нет'}**."))
 
         if sub in ("роли", "роль", "roles", "role"):
-            action = rest.split()[0].casefold().replace("ё", "е") if rest else ""
-            if action in ("сброс", "очистить", "reset", "clear"):
+            words = rest.split()
+            lowered = [w.casefold().replace("ё", "е") for w in words]
+            targets = self._role_targets(ctx, rest)
+            resetting = any(w in ("сброс", "очистить", "reset", "clear")
+                            for w in lowered)
+            if resetting and not targets:
                 self.eco.clear_work_roles(gid)
                 return await ctx.send(embed=self.work_changed_embed(
                     ctx.guild, ctx.author, "💼 Роли сброшены",
                     "Проверка ролей отключена — работать могут все."))
-            targets = self._role_targets(ctx, rest)
             if not targets:
                 return await ctx.send(embed=to_embed(err(
                     "Укажи роль через @упоминание или ID.\n"
-                    "`!работа роль @роль` · `!работа роль удалить @роль` · "
+                    "`!работа роль @роль <сумма> [кулдаун]` · "
+                    "`!работа роль удалить @роль` · "
                     "`!работа роли сброс`")))
-            removing = action in ("удалить", "убрать", "снять", "remove", "del")
-            for role in targets:
-                if removing:
-                    self.eco.remove_work_role(gid, role.id)
-                else:
-                    self.eco.add_work_role(gid, role.id)
-            mentions = self._role_mentions(ctx.guild, [r.id for r in targets])
+            removing = resetting or any(
+                w in ("удалить", "убрать", "снять", "remove", "del")
+                for w in lowered)
             if removing:
+                for role in targets:
+                    self.eco.remove_work_role(gid, role.id)
+                mentions = self._role_mentions(
+                    ctx.guild, [r.id for r in targets])
                 note = f"Убраны роли: {mentions}."
-            else:
-                note = f"Добавлены роли: {mentions}."
-            if not self.eco.work_roles(gid):
-                note += "\nСписок пуст — зарплату не получит никто."
+                if not self.eco.work_roles(gid):
+                    note += "\nСписок пуст — зарплату не получит никто."
+                return await ctx.send(embed=self.work_changed_embed(
+                    ctx.guild, ctx.author, "💼 Роли зарплаты", note))
+            role_ids = {role.id for role in targets}
+            params = []
+            for token in words:
+                plain = token.casefold().replace("ё", "е")
+                if plain in ("добавить", "add", "задать", "set", "оклад"):
+                    continue
+                cleaned = token.strip("<@&>")
+                if cleaned.isdigit() and int(cleaned) in role_ids:
+                    continue
+                if token.startswith("<@&") or token.startswith("<@"):
+                    continue
+                params.append(token)
+            if len(params) > 2:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: "
+                    "`!работа роль @роль <сумма> [кулдаун]`.")))
+            amount = None
+            cooldown = None
+            if params:
+                first = params[0].casefold().replace("ё", "е")
+                if first in ("0", "сброс", "reset", "без"):
+                    amount = 0
+                else:
+                    try:
+                        amount = settings.coerce_value(
+                            "работа.минимум", params[0])
+                    except ValueError as e:
+                        return await ctx.send(embed=to_embed(err(str(e))))
+            if len(params) == 2:
+                try:
+                    cooldown = settings.parse_seconds(params[1])
+                except ValueError as e:
+                    return await ctx.send(embed=to_embed(err(str(e))))
+            notes = []
+            for role in targets:
+                if amount is None:
+                    cfg = self.eco.work_role(gid, role.id)
+                    if cfg is None:
+                        self.eco.add_work_role(gid, role.id)
+                        notes.append(
+                            f"{role.mention}: добавлена без оклада — "
+                            "общий диапазон.")
+                        continue
+                    pay = (f"**{fmt(cfg['amount'])}**"
+                           if cfg["amount"] > 0 else "общий диапазон")
+                    cd = cfg["cooldown"]
+                    notes.append(
+                        f"{role.mention}: оклад {pay}, кулдаун "
+                        f"**{fmt_wait(cd) if cd else 'нет'}**.")
+                    continue
+                self.eco.add_work_role(gid, role.id, amount, cooldown)
+                cfg = self.eco.work_role(gid, role.id) or {}
+                cd = cfg.get("cooldown") or 0
+                pay = (f"**{fmt(cfg.get('amount', 0))}**"
+                       if cfg.get("amount", 0) > 0 else "общий диапазон")
+                notes.append(
+                    f"{role.mention}: оклад {pay}, "
+                    f"кулдаун **{fmt_wait(cd) if cd else 'нет'}**.")
             return await ctx.send(embed=self.work_changed_embed(
-                ctx.guild, ctx.author, "💼 Роли зарплаты", note))
+                ctx.guild, ctx.author, "💼 Роли зарплаты",
+                "\n".join(notes)))
 
         if has_role(ctx.author, BANKRUPT_ROLE):
             return await ctx.send(embed=to_embed(err(
@@ -1541,17 +1648,29 @@ class Gov(commands.Cog):
         try:
             rec = self.eco.work(
                 ctx.author.id, gid,
-                roles=[role.id for role in ctx.author.roles])
+                roles=[role.id for role in ctx.author.roles],
+                enforce_cooldown=True)
+        except WorkCooldown as e:
+            return await ctx.send(embed=to_embed(err(str(e))))
         except WalletError as e:
             return await ctx.send(embed=to_embed(err(str(e))))
+        if rec["mode"] == "role":
+            pay_line = (f"Роль: <@&{rec['role_id']}> · оклад "
+                        f"**{fmt(rec['role_amount'])}**\n")
+        else:
+            rate = (f"**{fmt(rec['min'])}–{fmt(rec['max'])}**"
+                    if rec["min"] != rec["max"]
+                    else f"**{fmt(rec['min'])}**")
+            pay_line = f"Диапазон: {rate}\n"
         e = discord.Embed(
             title="💼 Рабочий день завершён", color=0x2ECC71,
             description=(f"Профессия: **{rec['profession']}**\n"
                          f"Зарплата: **{fmt(rec['salary'])}**\n"
+                         f"{pay_line}"
                          f"Наличные: **{fmt(rec['cash'])}**\n"
                          f"Выплачено из статьи «Зарплаты» / казны · "
                          f"остаток: **{fmt(rec['gov'])}**"))
-        cooldown = self.eco.command_cooldown(gid, "работа")
+        cooldown = rec["cooldown"]
         e.set_footer(text=(
             f"Следующая работа через {fmt_wait(cooldown)}"
             if cooldown else "Можно работать снова"))

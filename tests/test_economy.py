@@ -125,6 +125,18 @@ class EconomyTest(unittest.TestCase):
         text = self.eco.render(0, guild_id=777, role_ids=[])["description"]
         self.assertIn("проверка не нужна", text)
 
+    def test_dashboard_shows_role_salary(self):
+        self.eco.set_work_roles(777, {
+            111: {"amount": 5000, "cooldown": 0},
+            222: {"amount": 9000, "cooldown": 0},
+        })
+        text = self.eco.render(0, guild_id=777,
+                               role_ids=[111])["description"]
+        self.assertIn("твой доступ: **✅ есть**", text)
+        self.assertIn("оклады **5 000–9 000 в.р.**", text)
+        self.assertIn("<@&111>: **5 000 в.р.**", text)
+        self.assertIn("Ставка `!работа`:", text)
+
     def test_dashboard_uses_effective_salary(self):
         self.eco.set_setting(777, "работа.зарплата", 1234)
         text = self.eco.render(0, guild_id=777)["description"]

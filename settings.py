@@ -494,7 +494,7 @@ def coerce_value(key: str, raw):
 
 
 def parse_seconds(text) -> int:
-    raw = str(text or "").strip().casefold().replace(" ", "")
+    raw = (str(text) if text is not None else "").strip().casefold().replace(" ", "")
     if raw in ("0", "выкл", "off", "нет", "сброс", "reset"):
         return 0
     match = re.fullmatch(r"(\d+(?:[.,]\d+)?)([a-zа-я]*)", raw)

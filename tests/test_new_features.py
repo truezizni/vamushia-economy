@@ -12,7 +12,7 @@ import events
 import market
 import settings
 from economy import (AccountError, Economy, InsufficientFunds, PartyError,
-                     TreasuryError, WalletError, WorkError)
+                     TreasuryError, WalletError, WorkCooldown, WorkError)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -141,6 +141,58 @@ class WorkBonusTaxTest(Base):
         self.eco.set_setting(GID, "работа.минимум", 3000)
         self.assertGreaterEqual(
             self.eco.setting(GID, "работа.максимум"), 3000)
+
+    def test_work_role_fixed_salary_and_cooldown(self):
+        self.eco.add_work_role(GID, 111, 7000, "4ч")
+        rec = self.eco.work(UID, GID, roles=[111], enforce_cooldown=True)
+        self.assertEqual(rec["mode"], "role")
+        self.assertEqual(rec["role_id"], 111)
+        self.assertEqual(rec["salary"], 7000)
+        self.assertEqual(rec["role_amount"], 7000)
+        self.assertEqual(rec["cooldown"], 14400)
+        self.assertEqual(rec["cash"], 17000)
+        with self.assertRaises(WorkCooldown):
+            self.eco.work(UID, GID, roles=[111], enforce_cooldown=True)
+        # Прямой вызов без enforce_cooldown остаётся без проверки.
+        self.assertEqual(
+            self.eco.work(UID, GID, roles=[111])["salary"], 7000)
+
+    def test_work_picks_best_role(self):
+        self.eco.set_work_roles(GID, {
+            111: {"amount": 3000, "cooldown": 0},
+            222: {"amount": 5000, "cooldown": 0},
+        })
+        rec = self.eco.work(UID, GID, roles=[111, 222])
+        self.assertEqual(rec["role_id"], 222)
+        self.assertEqual(rec["salary"], 5000)
+        self.assertEqual(rec["mode"], "role")
+
+    def test_work_role_without_amount_uses_range(self):
+        self.eco.set_setting(GID, "работа.минимум", 1000)
+        self.eco.set_setting(GID, "работа.максимум", 1500)
+        self.eco.set_work_roles(GID, {111: {"amount": 0, "cooldown": 0}})
+        rec = self.eco.work(UID, GID, roles=[111])
+        self.assertEqual(rec["mode"], "global")
+        self.assertGreaterEqual(rec["salary"], 1000)
+        self.assertLessEqual(rec["salary"], 1500)
+
+    def test_legacy_work_roles_list(self):
+        self.eco.d["work"] = {"roles": {str(GID): [111]}}
+        self.assertEqual(
+            self.eco.work_role_configs(GID),
+            {111: {"amount": 0, "cooldown": 0}})
+        rec = self.eco.work(UID, GID, roles=[111])
+        self.assertEqual(rec["mode"], "global")
+        with self.assertRaises(WorkError):
+            self.eco.work(UID, GID, roles=[222])
+
+    def test_work_role_cooldowns_are_independent(self):
+        self.eco.add_work_role(GID, 111, 2000, "1ч")
+        self.eco.add_work_role(GID, 222, 2500, 0)
+        self.eco.work(UID, GID, roles=[111], enforce_cooldown=True)
+        rec = self.eco.work(UID, GID, roles=[222], enforce_cooldown=True)
+        self.assertEqual(rec["role_id"], 222)
+        self.assertEqual(rec["salary"], 2500)
 
     def test_bonus_streak_and_cooldown(self):
         self.eco.set_setting(GID, "бонус.сумма", 1000)
