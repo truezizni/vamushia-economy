@@ -794,7 +794,7 @@ class Gov(commands.Cog):
         gid = ctx.guild.id if ctx.guild else 0
         keys = self._command_keys(ctx, key)
         # Кулдаун выплаты начинается только после зачисления денег.
-        if key in ("работа", "зп") and len(keys) == 1:
+        if key in ("работа", "зп", "бонус") and len(keys) == 1:
             return
         # У management-подкоманд свой кулдаун: не расходуем кулдаун
         # родительской команды на настройку (например, `!работа роли`).
@@ -2708,20 +2708,26 @@ class Gov(commands.Cog):
                             discord.Forbidden):
                         role = None
                 if role is None:
-                    civic.shop_refund(self.eco, gid, ctx.author.id,
-                                      rec["amount"])
+                    refunded = civic.shop_refund(self.eco, gid, ctx.author.id,
+                                                rec["amount"])
+                    note = ("Деньги возвращены." if refunded >= rec["amount"]
+                            else f"В казне нашлось только {fmt(refunded)} — "
+                                 "остаток не вернулся.")
                     return await ctx.send(embed=to_embed(err(
-                        "Роль товара не найдена. Деньги возвращены.")))
+                        f"Роль товара не найдена. {note}")))
                 if isinstance(ctx.author, discord.Member):
                     try:
                         await ctx.author.add_roles(
                             role, reason="экономика: покупка в магазине")
                     except (discord.HTTPException, discord.Forbidden):
-                        civic.shop_refund(self.eco, gid, ctx.author.id,
-                                          rec["amount"])
+                        refunded = civic.shop_refund(
+                            self.eco, gid, ctx.author.id, rec["amount"])
+                        note = ("Деньги возвращены." if refunded >= rec["amount"]
+                                else f"В казне нашлось только {fmt(refunded)} — "
+                                     "остаток не вернулся.")
                         return await ctx.send(embed=to_embed(err(
                             "Не удалось выдать роль. Проверь позицию роли "
-                            "бота. Деньги возвращены.")))
+                            f"бота. {note}")))
             e = discord.Embed(
                 title="🛒 Покупка", color=0x2ECC71,
                 description=(f"Товар: **{item['name']}**\n"
@@ -3854,6 +3860,7 @@ class Gov(commands.Cog):
         acc["bank"] -= amt
         acc["cash"] += amt
         self.eco.save()
+        self.eco.refresh_people()
         await ctx.send(embed=discord.Embed(title="💵 Снято со счёта", color=0x2ECC71,
                                            description=f"Снято: **{fmt(amt)}**\nНа счету: {fmt(acc['bank'])}"))
 
@@ -3876,6 +3883,7 @@ class Gov(commands.Cog):
         acc["cash"] -= amt
         acc["bank"] += amt
         self.eco.save()
+        self.eco.refresh_people()
         await ctx.send(embed=discord.Embed(title="🏦 Пополнено", color=0x2ECC71,
                                            description=f"Внесено: **{fmt(amt)}**\nНа счету: {fmt(acc['bank'])}"))
 

@@ -178,14 +178,14 @@ def shop_buy(eco: Economy, guild_id, uid, ref) -> dict:
             "base": base, "event_mult": event_mult}
 
 
-def shop_refund(eco: Economy, guild_id, uid, amount) -> None:
+def shop_refund(eco: Economy, guild_id, uid, amount) -> int:
     amount = round(num(amount))
     if amount <= 0:
-        return
+        return 0
     paid = eco._spend_gov(amount, "spent_refunds", "возврат за товар",
                           uid=uid, guild_id=guild_id, allow_partial=True)
     if paid <= 0:
-        return
+        return 0
     acc = eco.get_account(uid)
     acc["cash"] = num(acc["cash"]) + paid
     state = _shop_state(eco, guild_id)
@@ -193,6 +193,7 @@ def shop_refund(eco: Economy, guild_id, uid, amount) -> None:
     del state["log"][:-500]
     eco.save()
     eco.refresh_people()
+    return paid
 
 
 # ---------- лотерея ----------

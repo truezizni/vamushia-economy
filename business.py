@@ -85,6 +85,7 @@ def add(eco: Economy, company: dict) -> dict:
         raise BusinessError("❌ Компания с таким ID уже есть.")
     eco.d.setdefault("companies", []).append(c)
     eco.save()
+    eco.refresh_companies()
     return c
 
 
@@ -136,6 +137,7 @@ def tick(eco: Economy) -> bool:
             changed = True
     if changed:
         eco.save()
+        eco.refresh_companies()
     return changed
 
 
@@ -244,6 +246,7 @@ def delete(eco: Economy, key: str) -> dict:
     for pf in eco.d.get("portfolios", {}).values():
         pf.pop(c["key"], None)
     eco.save()
+    eco.refresh_companies()
     return c
 
 
@@ -254,6 +257,7 @@ def cleanup(eco: Economy) -> int:
     n = len(rows) - len(keep)
     eco.d["companies"] = keep
     eco.save()
+    eco.refresh_companies()
     return n
 
 
@@ -269,6 +273,7 @@ def bind(eco: Economy, key: str, code: str = "") -> dict:
     eco.d.setdefault("licenses", {})[c["owner"]] = code
     put(eco, c)
     eco.save()
+    eco.refresh_companies()
     return c
 
 
@@ -281,6 +286,7 @@ def set_status(eco: Economy, key: str, closed: bool) -> dict:
         c["low_since"] = 0
     put(eco, c)
     eco.save()
+    eco.refresh_companies()
     return c
 
 
@@ -294,6 +300,7 @@ def transfer(eco: Economy, key: str, new_owner: str | int) -> tuple[dict, str]:
     c["need"] = 1
     put(eco, c)
     eco.save()
+    eco.refresh_companies()
     return c, old
 
 
@@ -311,4 +318,5 @@ def recount(eco: Economy, key: str) -> dict:
         c["low_since"] = 0
     put(eco, c)
     eco.save()
+    eco.refresh_companies()
     return c

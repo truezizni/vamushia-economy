@@ -293,6 +293,7 @@ def buy(eco: Economy, uid, key: str, qty: int, guild_id=None,
     put(eco, c)
     eco.save()
     eco.refresh_companies()
+    eco.refresh_people()
     share = new_qty / c["total"] * 100 if c["total"] else 0
     extra = ""
     events = None
@@ -347,6 +348,7 @@ def sell(eco: Economy, uid, key: str, qty: int, guild_id=None,
     put(eco, c)
     eco.save()
     eco.refresh_companies()
+    eco.refresh_people()
     return _msg("🔴 Продажа акций",
                 f"┌ {EMOJI.get(c['kind'], '📦')} {c['name'].split(' / ')[0]}\n"
                 f"│ 🆔 `{c['key']}`\n├────────────\n"
@@ -392,26 +394,30 @@ def pay_dividends(eco: Economy, key: str, amount, actor=None) -> dict:
     if total_weight <= 0:
         raise BusinessError(
             "У компании нет держателей — дивиденды некому платить.")
-    payouts = []
-    distributed = 0
+    # Округляем вниз, остаток раздаём по наибольшим дробным частям:
+    # сумма выплат никогда не превышает amount.
+    rows = []
     for uid, weight in weights.items():
-        pay = round(amount * weight / total_weight)
+        exact = amount * weight / total_weight
+        base = int(exact)
+        rows.append([uid, weight, base, exact - base])
+    distributed = sum(row[2] for row in rows)
+    rest = amount - distributed
+    if rest > 0:
+        order = sorted(range(len(rows)), key=lambda i: (rows[i][3], rows[i][1]),
+                       reverse=True)
+        for i in range(rest):
+            rows[order[i % len(order)]][2] += 1
+    payouts = []
+    for uid, weight, pay, _ in rows:
         if pay <= 0:
             continue
         acc = eco.get_account(uid)
         acc["cash"] = num(acc["cash"]) + pay
-        distributed += pay
         payouts.append({"uid": uid, "shares": round(weight, 2),
                         "amount": pay})
-    rest = amount - distributed
-    if rest > 0:
-        if payouts:
-            payouts.sort(key=lambda row: row["amount"], reverse=True)
-            payouts[0]["amount"] += rest
-            acc = eco.get_account(payouts[0]["uid"])
-            acc["cash"] = num(acc["cash"]) + rest
-        else:
-            _credit_gov(eco, rest)
+    if not payouts:
+        _credit_gov(eco, amount)
     c["capital"] = capital - amount
     c["div"] = amount
     c["div_at"] = now_ms()

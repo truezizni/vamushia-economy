@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import sys
 import time
@@ -237,7 +238,12 @@ class Economy:
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.d, ensure_ascii=False, indent=1), "utf-8")
+        data = json.dumps(self.d, ensure_ascii=False, indent=1)
+        # Пишем во временный файл и атомарно подменяем: падение процесса
+        # не оставит обрезанный JSON.
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(data, "utf-8")
+        os.replace(tmp, self.path)
 
     def _push_log(self, key, entry, limit=500):
         log = self.d.get(key)
@@ -431,6 +437,10 @@ class Economy:
             raise AccountError(
                 f"У тебя долг по счёту: **{fmt(-bal)}**.\n"
                 f"Погаси: `!счёт пополнить {n0(-bal)}`.\nЗакрыть счёт с долгом нельзя.")
+        if self.loan_info(uid):
+            raise AccountError(
+                "Сначала погаси активный кредит: `!кредит погасить`.\n"
+                "Закрывать счёт с непогашенным кредитом нельзя.")
         bank = self._bank_name(acc.get("bank_id", ""))
         acc["acct"] = False
         acc["bank_id"] = ""
@@ -1802,7 +1812,8 @@ class Economy:
         elif isinstance(raw, (int, float)):
             last_ts = num(raw)
         now = time.time()
-        wait = 24 * 3600 - (now - last_ts)
+        cooldown = self.command_cooldown(guild_id, "бонус")
+        wait = cooldown - (now - last_ts) if cooldown > 0 else 0
         if last_ts and wait > 0:
             raise WalletError(
                 f"Бонус уже получен. Следующий через {fmt_wait(wait)}.")
@@ -1820,6 +1831,7 @@ class Economy:
             "guild": str(guild_id or 0),
         })
         self.save()
+        self.mark_cooldown(guild_id, uid, "бонус")
         self.refresh_people()
         return {"amount": amount, "base": base, "streak": streak,
                 "multiplier": round(mult, 2), "cash": acc["cash"],
@@ -2065,7 +2077,6 @@ class Economy:
         raw = self._deposit_state().get(uid)
         if not isinstance(raw, dict):
             raise WalletError("Вклад не открыт. Сначала: `!вклад открыть <сумма>`.")
-        self._deposit_accrue(raw)
         amt = round(num(amount))
         if amt <= 0:
             raise ValueError("Сумма пополнения должна быть больше нуля.")
@@ -2074,6 +2085,7 @@ class Economy:
             raise WalletError(f"Максимальный вклад — {fmt(limit)}.")
         acc = self.get_account(uid)
         take_cash, take_bank = self._deposit_take(acc, amt)
+        self._deposit_accrue(raw)
         raw["amount"] = num(raw.get("amount")) + amt
         self._push_log("deposit_log", {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
