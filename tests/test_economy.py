@@ -116,14 +116,14 @@ class EconomyTest(unittest.TestCase):
         self.assertIn("Налог: **10%**", button["description"])
 
     def test_dashboard_role_check(self):
-        self.eco.set_work_roles(777, [111])
+        self.eco.set_work_role(777, 111, 2500, "2д")
         text = self.eco.render(0, guild_id=777, role_ids=[111])["description"]
         self.assertIn("твой доступ: **✅ есть**", text)
         text = self.eco.render(0, guild_id=777, role_ids=[222])["description"]
         self.assertIn("твой доступ: **⛔ нет**", text)
         self.eco.clear_work_roles(777)
         text = self.eco.render(0, guild_id=777, role_ids=[])["description"]
-        self.assertIn("проверка не нужна", text)
+        self.assertIn("Оклады `!зп` не настроены", text)
 
     def test_dashboard_shows_role_salary(self):
         self.eco.set_work_roles(777, {

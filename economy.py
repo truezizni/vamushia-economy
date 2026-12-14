@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import sys
 import time
@@ -124,12 +125,11 @@ def n2(x):
 
 def fmt_wait(seconds):
     seconds = max(0, int(seconds))
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
     minutes, secs = divmod(seconds, 60)
-    if minutes and secs:
-        return f"{minutes} мин {secs} с"
-    if minutes:
-        return f"{minutes} мин"
-    return f"{secs} с"
+    parts = ((days, "дн."), (hours, "ч"), (minutes, "мин"), (secs, "с"))
+    return " ".join(f"{n} {unit}" for n, unit in parts if n) or "0 с"
 
 
 def clamp(v, lo=0.0, hi=100.0):
@@ -177,10 +177,10 @@ class WorkError(WalletError):
 
 
 class WorkCooldown(WalletError):
-    def __init__(self, seconds):
+    def __init__(self, seconds, action="Работа"):
         self.seconds = max(0, int(seconds))
         super().__init__(
-            f"Работа на кулдауне. Подожди ещё {fmt_wait(self.seconds)}.")
+            f"{action} будет доступна через {fmt_wait(self.seconds)}")
 
 
 class BudgetError(WalletError):
@@ -1183,7 +1183,7 @@ class Economy:
 
     @staticmethod
     def _work_role_config(value):
-        """Нормализует роль: старая запись без суммы = только допуск."""
+        """Старые записи без суммы сохраняются, но не дают оклада."""
         if isinstance(value, dict):
             amount = try_num(value.get("amount"))
             cooldown = try_num(value.get("cooldown"))
@@ -1261,10 +1261,7 @@ class Economy:
         configs = self.work_role_configs(guild_id)
         cfg = dict(configs.get(role_id, {"amount": 0, "cooldown": 0}))
         if amount is not None:
-            value = try_num(amount)
-            if value is None:
-                raise ValueError("Сумма зарплаты должна быть числом.")
-            cfg["amount"] = max(0, round(value))
+            cfg["amount"] = settings.coerce_value("работа.зарплата", amount)
         if cooldown is not None:
             cfg["cooldown"] = settings.parse_seconds(cooldown)
         configs[role_id] = cfg
@@ -1276,12 +1273,7 @@ class Economy:
     def best_work_role(self, guild_id, roles):
         """Самая дорогая роль участника с настроенной суммой."""
         configs = self.work_role_configs(guild_id)
-        member = set()
-        for value in roles or ():
-            try:
-                member.add(int(value))
-            except (TypeError, ValueError):
-                continue
+        member = set(self._role_ids(roles))
         matches = [
             (role_id, cfg) for role_id, cfg in configs.items()
             if role_id in member and num(cfg.get("amount")) > 0
@@ -1323,7 +1315,7 @@ class Economy:
             until = float(roles.get(str(int(role_id))) or 0)
         except (TypeError, ValueError):
             return 0
-        return max(0, int(round(until - time.time())))
+        return max(0, math.ceil(until - time.time()))
 
     def mark_work_role(self, uid, guild_id, role_id, seconds=None):
         try:
@@ -1728,84 +1720,66 @@ class Economy:
                 "cash_left": acc["cash"], "bank_left": acc["bank"],
                 "target_cash": dst["cash"]}
 
-    def work(self, uid, guild_id=0, roles=None, enforce_cooldown=False):
-        """Выдаёт зарплату по роли с суммой или из общего диапазона.
+    def work_range(self, guild_id):
+        if not any(self.has_setting(guild_id, key) for key in
+                   ("работа.минимум", "работа.максимум")):
+            fixed = self.setting(guild_id, "работа.зарплата")
+            return fixed, fixed
+        low = self.setting(guild_id, "работа.минимум")
+        high = self.setting(guild_id, "работа.максимум")
+        return min(low, high), max(low, high)
 
-        Если у роли задана сумма — платим её и используем кулдаун роли.
-        Иначе работает общий диапазон `работа.минимум`…`работа.максимум`.
-        """
-        gid = str(guild_id or 0)
-        configs = self.work_role_configs(guild_id)
-        if self.work_roles_configured(guild_id):
-            allowed = set(configs)
-            member = set()
-            for value in roles or ():
-                try:
-                    member.add(int(value))
-                except (TypeError, ValueError):
-                    continue
-            if not allowed or not (allowed & member):
-                raise WorkError(
-                    "Для зарплаты нужна роль из списка.\n"
-                    "Проверить: `!работа роли`.")
-        role_id, role_cfg = self.best_work_role(guild_id, roles)
-        if role_cfg:
-            base = round(num(role_cfg.get("amount")))
-            if base <= 0:
-                raise WorkError("Зарплата для роли не настроена.")
-            minimum = maximum = base
-            cooldown = int(role_cfg.get("cooldown") or 0)
-            mode = "role"
-            if enforce_cooldown:
-                wait = self.work_role_wait(uid, guild_id, role_id)
-                if wait > 0:
-                    raise WorkCooldown(wait)
-        else:
-            minimum = round(num(self.setting(guild_id, "работа.минимум")))
-            maximum = round(num(self.setting(guild_id, "работа.максимум")))
-            if (not self.has_setting(guild_id, "работа.минимум")
-                    and not self.has_setting(guild_id, "работа.максимум")):
-                base = round(num(self.setting(guild_id, "работа.зарплата")))
-            else:
-                minimum, maximum = max(1, minimum), max(1, maximum)
-                if minimum > maximum:
-                    minimum, maximum = maximum, minimum
-                base = (random.randint(minimum, maximum)
-                        if maximum > minimum else minimum)
-            cooldown = self.command_cooldown(guild_id, "работа")
-            mode = "global"
-            if enforce_cooldown:
-                wait = self.cooldown_remaining(guild_id, uid, "работа")
-                if wait > 0:
-                    raise WorkCooldown(wait)
+    def work(self, uid, guild_id=0, roles=None, enforce_cooldown=False):
+        """Смена по общему диапазону. Старый аргумент roles больше не влияет на работу."""
+        if enforce_cooldown:
+            wait = self.cooldown_remaining(guild_id, uid, "работа")
+            if wait:
+                raise WorkCooldown(wait)
+        minimum, maximum = self.work_range(guild_id)
+        base = random.randint(minimum, maximum)
         salary = round(base * events.salary_mult(self, guild_id))
         if salary <= 0:
             raise WorkError("Зарплата не настроена.")
-        profession = random.choice(JOBS)
-        self._spend_gov(salary, "spent_jobs", "зарплата",
+        rec = self._pay_salary(uid, guild_id, salary, random.choice(JOBS))
+        if enforce_cooldown:
+            self.mark_cooldown(guild_id, uid, "работа")
+        self.refresh_people()
+        return {**rec, "min": minimum, "max": maximum, "base": base,
+                "cooldown": self.command_cooldown(guild_id, "работа")}
+
+    def claim_role_salary(self, uid, guild_id, roles, role_id=None):
+        """Фиксированный оклад за фактическую роль, отдельно от смен и событий."""
+        member = self._role_ids(roles)
+        if role_id is not None:
+            if role_id not in member:
+                raise WorkError("У тебя нет этой роли.")
+            member = [role_id]
+        role_id, cfg = self.best_work_role(guild_id, member)
+        if not cfg:
+            raise WorkError("Нет роли с назначенным окладом. Проверь `!зп список`.")
+        wait = self.work_role_wait(uid, guild_id, role_id)
+        if wait:
+            raise WorkCooldown(wait, "Зарплата по роли")
+        rec = self._pay_salary(uid, guild_id, cfg["amount"], "Оклад по роли", role_id)
+        self.mark_work_role(uid, guild_id, role_id, cfg["cooldown"])
+        self.refresh_people()
+        return {**rec, "cooldown": cfg["cooldown"], "role_amount": cfg["amount"]}
+
+    def _pay_salary(self, uid, guild_id, salary, profession, role_id=None):
+        mode = "role" if role_id else "global"
+        purpose = f"оклад за роль {role_id}" if role_id else "зарплата"
+        self._spend_gov(salary, "spent_jobs", purpose,
                         uid=uid, guild_id=guild_id, article="зарплаты")
         acc = self.get_account(uid)
         acc["cash"] = num(acc["cash"]) + salary
         self._push_log("jobs", {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "uid": str(uid), "profession": profession, "amount": salary,
-            "guild": gid, "role": str(role_id or ""), "mode": mode,
+            "guild": str(guild_id or 0), "role": str(role_id or ""), "mode": mode,
         })
-        if enforce_cooldown:
-            if mode == "role":
-                self.mark_work_role(uid, guild_id, role_id, cooldown)
-            else:
-                self.mark_cooldown(guild_id, uid, "работа")
-        self.save()
-        self.refresh_people()
         return {"profession": profession, "salary": salary,
                 "cash": num(acc["cash"]), "gov": self.treasury_balance(),
-                "min": minimum, "max": maximum, "base": base,
-                "mode": mode, "role_id": role_id,
-                "role_amount": role_cfg["amount"] if role_cfg else 0,
-                "cooldown": cooldown,
-                "work_roles": list(configs),
-                "roles_configured": self.work_roles_configured(guild_id)}
+                "mode": mode, "role_id": role_id}
 
     def claim_bonus(self, uid, guild_id=0):
         uid = str(uid)
@@ -2270,12 +2244,7 @@ class Economy:
         money_pc = M2 / pop if pop > 0 else 0.0
         rp_money_pc = rp_m2 / RP_POP if RP_POP > 0 else 0.0
         emission = self.emission_summary()
-        work_min = self.setting(guild_id, "работа.минимум")
-        work_max = self.setting(guild_id, "работа.максимум")
-        work_custom = (self.has_setting(guild_id, "работа.минимум")
-                       or self.has_setting(guild_id, "работа.максимум"))
-        if not work_custom:
-            work_min = work_max = self.setting(guild_id, "работа.зарплата")
+        work_min, work_max = self.work_range(guild_id)
         work_cfgs = self.work_role_configs(guild_id)
         work_role_ids = list(work_cfgs)
         work_roles_on = self.work_roles_configured(guild_id)
@@ -2324,36 +2293,21 @@ class Economy:
     def render(self, page=0, guild_id=None, role_ids=None):
         """Единый дашборд из семи блоков. Параметр page оставлен для совместимости."""
         m = self.metrics(guild_id)
-        work_roles = m["work_roles"]
         work_cfgs = m["work_role_cfgs"]
-        if m["work_roles_on"]:
-            count = len(work_roles)
-            pays = [cfg["amount"] for cfg in work_cfgs.values()
-                    if cfg["amount"] > 0]
-            role_line = f"Роли зарплаты: **{count}**"
-            if pays:
-                role_line += (
-                    f" · оклад **{n0(pays[0])} в.р.**"
-                    if min(pays) == max(pays)
-                    else f" · оклады **{n0(min(pays))}–"
-                         f"{n0(max(pays))} в.р.**")
-            if role_ids is None:
-                role_line += " · твой доступ: **настроены**"
-            else:
-                member = set()
-                for value in role_ids or ():
-                    try:
-                        member.add(int(value))
-                    except (TypeError, ValueError):
-                        continue
-                best_id, best = self.best_work_role(guild_id, member)
-                access = "✅ есть" if set(work_roles) & member else "⛔ нет"
+        pays = [cfg["amount"] for cfg in work_cfgs.values() if cfg["amount"] > 0]
+        if pays:
+            role_line = f"Роли `!зп`: **{len(pays)}**"
+            role_line += (f" · оклад **{fmt(pays[0])}**" if min(pays) == max(pays)
+                          else f" · оклады **{n0(min(pays))}–{fmt(max(pays))}**")
+            if role_ids is not None:
+                best_id, best = self.best_work_role(guild_id, role_ids)
+                access = "✅ есть" if best else "⛔ нет"
                 role_line += f" · твой доступ: **{access}**"
                 if best:
                     role_line += (f" · <@&{best_id}>: "
                                   f"**{fmt(best['amount'])}**")
         else:
-            role_line = "Роли зарплаты: **все** · проверка не нужна"
+            role_line = "Оклады `!зп` не настроены"
         articles = self.articles()
         budget_lines = []
         for art in articles[:12]:
