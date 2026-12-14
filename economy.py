@@ -960,7 +960,12 @@ class Economy:
         if not art:
             raise BudgetError("Статья не найдена.")
         available = num(art.get("balance"))
-        amt = round(available) if amount is None else round(num(amount))
+        if amount is None:
+            amt = round(available)
+            if amt <= 0:
+                raise BudgetError("Статья уже пуста.")
+        else:
+            amt = round(num(amount))
         if amt <= 0:
             raise ValueError("Сумма должна быть больше нуля.")
         if amt > available:
@@ -2432,6 +2437,7 @@ class Economy:
             "",
             "Выделить из казны: `!цб статья выделить зарплаты 50000`",
             "Вернуть в казну: `!цб статья снять зарплаты 10000`",
+            "Опустошить статью: `!цб статья обнулить зарплаты`",
             "Создать свою: `!цб статья добавить ремонт`",
             "Удалить свою: `!цб статья удалить ремонт`",
         ]
@@ -2613,22 +2619,35 @@ class Economy:
                                     f"Казна: **{fmt(rec['gov'])}** · "
                                     f"в статьях: **{fmt(rec['budget'])}**",
                                     "2ecc71")
-                if action in ("снять", "вернуть", "withdraw"):
+                if action in ("снять", "вернуть", "withdraw",
+                              "опустошить", "обнулить", "очистить",
+                              "empty", "zero", "clear"):
                     if not rest:
                         return self.msg("📊 Статья",
-                                        "`!цб статья снять <название> [сумма|все]`",
+                                        "`!цб статья снять <название> [сумма|все]`\n"
+                                        "`!цб статья обнулить <название>`",
                                         "e74c3c")
                     amount = None
                     name = rest
-                    if len(rest) >= 2 and try_num(rest[-1]) is not None:
-                        amount = rest[-1]
-                        name = rest[:-1]
+                    if action in ("снять", "вернуть", "withdraw"):
+                        if len(rest) >= 2 and try_num(rest[-1]) is not None:
+                            amount = rest[-1]
+                            name = rest[:-1]
+                        elif (len(rest) >= 2
+                              and rest[-1].casefold() in ("все", "всё", "all")):
+                            name = rest[:-1]
                     rec = self.withdraw_article(
                         " ".join(name), amount, admin=admin,
                         guild_id=guild_id)
-                    return self.msg("📊 Средства возвращены",
+                    title = ("📊 Статья обнулена"
+                             if action in ("опустошить", "обнулить", "очистить",
+                                           "empty", "zero", "clear")
+                             else "📊 Средства возвращены")
+                    return self.msg(title,
                                     f"**{rec['article']['title']}** → "
-                                    f"**{fmt(rec['amount'])}**\n"
+                                    f"**{fmt(rec['amount'])}** в казну\n"
+                                    f"Остаток статьи: "
+                                    f"**{fmt(rec['article']['balance'])}**\n"
                                     f"Казна: **{fmt(rec['gov'])}** · "
                                     f"в статьях: **{fmt(rec['budget'])}**",
                                     "2ecc71")
@@ -2659,7 +2678,8 @@ class Economy:
                             "`!цб статья` — список\n"
                             "`!цб статья добавить <название>`\n"
                             "`!цб статья выделить <название> <сумма>`\n"
-                            "`!цб статья снять <название> [сумма]`\n"
+                            "`!цб статья снять <название> [сумма|все]`\n"
+                            "`!цб статья обнулить <название>`\n"
                             "`!цб статья расход <название> <сумма>`\n"
                             "`!цб статья удалить <название>`",
                             "e74c3c")

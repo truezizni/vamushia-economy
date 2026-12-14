@@ -238,6 +238,27 @@ class EconomyTest(unittest.TestCase):
         self.assertIn("Зарплаты", card)
         self.assertIn("Движение денег", card)
 
+    def test_empty_article_returns_to_treasury(self):
+        self.eco.add_treasury(100000, admin="admin")
+        self.eco.metrics()
+        self.eco.allocate_article("зарплаты", 5000, admin="admin")
+        gov = self.eco.treasury_balance()
+
+        rec = self.eco.handle("!цб статья обнулить зарплаты", admin="admin")
+        self.assertEqual(rec["title"], "📊 Статья обнулена")
+        self.assertIn("5 000 в.р.", rec["description"])
+        self.assertEqual(self.eco.article("зарплаты")["balance"], 0)
+        self.assertEqual(self.eco.treasury_balance(), gov + 5000)
+        self.assertEqual(self.eco.budget_total(), 0)
+        self.assertEqual(self.eco.budget_history(1)[0]["action"], "withdraw")
+
+        again = self.eco.handle("!цб статья обнулить зарплаты", admin="admin")
+        self.assertIn("уже пуста", again["description"])
+
+        self.eco.allocate_article("зарплаты", 1500, admin="admin")
+        self.eco.handle("!цб статья снять зарплаты все", admin="admin")
+        self.assertEqual(self.eco.article("зарплаты")["balance"], 0)
+
     def test_work_pays_from_salary_article(self):
         self.eco.add_treasury(100000, admin="admin")
         self.eco.allocate_article("зарплаты", 2000, admin="admin")
