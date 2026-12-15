@@ -202,7 +202,10 @@ def parse_amount(text):
         raise ValueError("Сумма должна быть конечным числом.")
     if value <= 0:
         raise ValueError("Сумма должна быть больше нуля.")
-    return round(value)
+    amount = round(value)
+    if amount <= 0:
+        raise ValueError("Сумма должна быть больше нуля.")
+    return amount
 
 
 class Economy:
@@ -459,6 +462,7 @@ class Economy:
         acc["bank_id"] = ""
         acc["bank"] = 0.0
         self.save()
+        self.refresh_people()
         return bank
 
     def bind_account(self, uid, bank_key, switch=False):
@@ -472,7 +476,60 @@ class Economy:
         acc["acct"] = True
         acc["bank_id"] = str(bank_key)
         self.save()
+        self.refresh_people()
         return acc
+
+    def withdraw_from_account(self, uid, amount=None):
+        """Снимает деньги со счёта наличными. amount=None — всю сумму."""
+        acc = self.get_account(uid)
+        if not acc["acct"]:
+            raise AccountError("У тебя нет открытого банковского счёта.")
+        if amount is not None:
+            amt = try_num(amount)
+            if amt is None:
+                raise ValueError("Сумма должна быть конечным числом.")
+            amt = round(amt)
+            if amt <= 0:
+                raise ValueError("Сумма должна быть больше нуля.")
+        bank = num(acc["bank"])
+        if bank < 0:
+            raise AccountError(f"На счёте долг: **{fmt(-bank)}**.")
+        if bank <= 0:
+            raise AccountError("На счёте нет денег.")
+        if amount is None:
+            amt = bank
+        elif amt > bank:
+            raise AccountError(f"❌ На счёте только {fmt(bank)}.")
+        acc["bank"] = bank - amt
+        acc["cash"] = num(acc["cash"]) + amt
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "cash": acc["cash"], "bank": acc["bank"]}
+
+    def deposit_to_account(self, uid, amount=None):
+        """Вносит наличные на счёт. amount=None — все наличные."""
+        acc = self.get_account(uid)
+        if not acc["acct"]:
+            raise AccountError("У тебя нет открытого банковского счёта.")
+        if amount is not None:
+            amt = try_num(amount)
+            if amt is None:
+                raise ValueError("Сумма должна быть конечным числом.")
+            amt = round(amt)
+            if amt <= 0:
+                raise ValueError("Сумма должна быть больше нуля.")
+        cash = num(acc["cash"])
+        if cash <= 0:
+            raise AccountError("Наличных нет.")
+        if amount is None:
+            amt = cash
+        elif amt > cash:
+            raise AccountError(f"❌ Наличных только {fmt(cash)}.")
+        acc["cash"] = cash - amt
+        acc["bank"] = num(acc["bank"]) + amt
+        self.save()
+        self.refresh_people()
+        return {"amount": amt, "cash": acc["cash"], "bank": acc["bank"]}
 
     # ---------- воровство ----------
     def _theft_state(self):
@@ -2026,8 +2083,13 @@ class Economy:
                     "uid": str(raw.get("uid") or ""), "action": "interest",
                     "amount": paid, "days": days,
                 })
-        raw["last"] = last + days * 86400
-        return paid, days
+            raw["last"] = last + days * 86400
+            return paid, days
+        # Проценты округлились до нуля: не сдвигаем last, чтобы дробная
+        # часть копилась до целого в.р. При нулевой ставке двигать нечего.
+        if rate <= 0:
+            raw["last"] = last + days * 86400
+        return 0, days
 
     def deposit_info(self, uid):
         raw = self._deposit_state().get(str(uid))

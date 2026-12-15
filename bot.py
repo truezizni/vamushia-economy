@@ -3860,22 +3860,15 @@ class Gov(commands.Cog):
             return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
         if not amount:
             return await ctx.send(embed=to_embed(err("Использование: `!счёт снять <сумма|все>`")))
-        acc = self.eco.get_account(ctx.author.id)
-        if not acc["acct"]:
+        if not self.eco.get_account(ctx.author.id)["acct"]:
             return await ctx.send(embed=to_embed(err("❌ У тебя нет открытого банковского счёта.")))
         try:
-            amt = parse_amount(amount)
-        except ValueError as e:
+            rec = self.eco.withdraw_from_account(
+                ctx.author.id, parse_amount(amount))
+        except (WalletError, ValueError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
-        amt = acc["bank"] if amt is None else amt
-        if amt <= 0 or amt > acc["bank"]:
-            return await ctx.send(embed=to_embed(err(f"❌ На счёте только {fmt(acc['bank'])}.")))
-        acc["bank"] -= amt
-        acc["cash"] += amt
-        self.eco.save()
-        self.eco.refresh_people()
         await ctx.send(embed=discord.Embed(title="💵 Снято со счёта", color=0x2ECC71,
-                                           description=f"Снято: **{fmt(amt)}**\nНа счету: {fmt(acc['bank'])}"))
+                                           description=f"Снято: **{fmt(rec['amount'])}**\nНа счету: {fmt(rec['bank'])}"))
 
     @account.command(name="пополнить")
     async def account_deposit(self, ctx, amount: str = ""):
@@ -3883,22 +3876,15 @@ class Gov(commands.Cog):
             return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
         if not amount:
             return await ctx.send(embed=to_embed(err("Использование: `!счёт пополнить <сумма|все>`")))
-        acc = self.eco.get_account(ctx.author.id)
-        if not acc["acct"]:
+        if not self.eco.get_account(ctx.author.id)["acct"]:
             return await ctx.send(embed=to_embed(err("❌ У тебя нет открытого банковского счёта.")))
         try:
-            amt = parse_amount(amount)
-        except ValueError as e:
+            rec = self.eco.deposit_to_account(
+                ctx.author.id, parse_amount(amount))
+        except (WalletError, ValueError) as e:
             return await ctx.send(embed=to_embed(err(str(e))))
-        amt = acc["cash"] if amt is None else amt
-        if amt <= 0 or amt > acc["cash"]:
-            return await ctx.send(embed=to_embed(err(f"❌ Наличных только {fmt(acc['cash'])}.")))
-        acc["cash"] -= amt
-        acc["bank"] += amt
-        self.eco.save()
-        self.eco.refresh_people()
         await ctx.send(embed=discord.Embed(title="🏦 Пополнено", color=0x2ECC71,
-                                           description=f"Внесено: **{fmt(amt)}**\nНа счету: {fmt(acc['bank'])}"))
+                                           description=f"Внесено: **{fmt(rec['amount'])}**\nНа счету: {fmt(rec['bank'])}"))
 
     @commands.command(name="бизреестр")
     async def registry(self, ctx, *, args: str = ""):

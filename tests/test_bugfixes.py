@@ -306,6 +306,80 @@ class NonFiniteInputTest(Base):
         self.assertEqual(num("nan"), 0)
         self.assertEqual(num("inf"), 0)
 
+    def test_parse_amount_rejects_values_rounded_to_zero(self):
+        for value in ("0.4", "0.5", "0.49"):
+            with self.assertRaises(ValueError):
+                parse_amount(value)
+        self.assertEqual(parse_amount("0.6"), 1)
+
+
+class SmallDepositInterestTest(Base):
+    def test_fractional_interest_is_not_lost_to_rounding(self):
+        self.eco.open_deposit(UID, 100, 0)
+        raw = self.eco.d["deposits"][UID]
+        gov = self.eco.d["cfg"]["gov"]
+        raw["last"] -= 86400
+        info = self.eco.deposit_info(UID)
+        self.assertEqual(info["interest"], 0)
+        self.assertEqual(info["amount"], 100)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov)
+        raw["last"] -= 86400
+        info = self.eco.deposit_info(UID)
+        self.assertEqual(info["interest"], 1)
+        self.assertEqual(info["amount"], 101)
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov - 1)
+
+
+class AccountMetricsTest(Base):
+    def test_close_account_refreshes_bind_metric(self):
+        self.eco.refresh_people()
+        self.assertEqual(self.eco.d["ppl"]["bind"], 2)
+        self.eco.get_account(UID)["bank"] = 0.0
+        self.eco.close_account(UID)
+        self.assertEqual(self.eco.d["ppl"]["bind"], 1)
+
+    def test_bind_account_refreshes_bind_metric(self):
+        acc = self.eco.get_account(OTHER)
+        acc["acct"] = False
+        acc["bank_id"] = ""
+        self.eco.refresh_people()
+        self.assertEqual(self.eco.d["ppl"]["bind"], 1)
+        self.eco.bind_account(OTHER, BANK_KEY)
+        self.assertEqual(self.eco.d["ppl"]["bind"], 2)
+
+    def test_withdraw_refreshes_metrics_and_transfers_funds(self):
+        rec = self.eco.withdraw_from_account(UID, 5000)
+        self.assertEqual(rec["amount"], 5000)
+        acc = self.eco.get_account(UID)
+        self.assertEqual((acc["cash"], acc["bank"]), (15000, 85000))
+        self.assertEqual(self.eco.d["ppl"]["cash"], 20000)
+        self.assertEqual(self.eco.d["ppl"]["bank"], 90000)
+
+    def test_deposit_all_keeps_fractional_cash(self):
+        acc = self.eco.get_account(OTHER)
+        acc["cash"] = 100.4
+        rec = self.eco.deposit_to_account(OTHER, None)
+        self.assertAlmostEqual(rec["amount"], 100.4)
+        self.assertEqual(acc["cash"], 0)
+        self.assertAlmostEqual(acc["bank"], 5100.4)
+        self.assertAlmostEqual(self.eco.d["ppl"]["bank"], 95100.4)
+
+    def test_account_operations_validate_amount_and_balance(self):
+        with self.assertRaises(ValueError):
+            self.eco.withdraw_from_account(UID, 0)
+        with self.assertRaises(ValueError):
+            self.eco.deposit_to_account(UID, 0.4)
+        with self.assertRaises(AccountError):
+            self.eco.withdraw_from_account(UID, 999999)
+        with self.assertRaises(AccountError):
+            self.eco.deposit_to_account(UID, 999999)
+        self.eco.get_account(OTHER)["acct"] = False
+        with self.assertRaises(AccountError):
+            self.eco.withdraw_from_account(OTHER, 100)
+        self.eco.get_account(UID)["bank"] = 0.0
+        with self.assertRaises(AccountError):
+            self.eco.withdraw_from_account(UID, None)
+
 
 if __name__ == "__main__":
     unittest.main()
