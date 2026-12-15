@@ -107,8 +107,12 @@ HELP_PAGES = [
      "**`!цб казна +<сумма>`** / **`!цб казна -<сумма>`** — пополнить/изъять\n"
      "**`!цб статья`** — статьи, остатки и движение денег\n"
      "**`!цб статья выделить <статья> <сумма>`** — зарезервировать из казны\n"
-     "**`!цб статья снять <статья> [сумма|все]`** — вернуть в казну\n"
-     "**`!цб статья обнулить <статья>`** — опустошить статью в казну\n"
+     "**`!цб статья снять <статья> [сумма|все] [@кому]`** — вернуть в казну\n"
+     "**`!цб статья обнулить <статья> [@кому]`** — опустошить статью в казну; создаётся чек\n"
+     "**`!цб статья расход <статья> <сумма> [@кому] [назначение]`** — списать расход\n"
+     "**`!цб статья отчёт [статья] [N]`** · **`!цб отчёт`** — отчёт о тратах\n"
+     "**`!цб чеки`** · **`!цб чек <номер> [@кому]`** — список чеков и передача чека\n"
+     "**`!чек <номер>`** — посмотреть чек (доступно всем)\n"
      "**`!цб статья добавить <название>`** — своя статья\n"
      "Стартовые статьи: зарплаты, бонусы, кредиты, проценты, выдачи, прочее.\n"
      "Выплаты берутся сначала из статьи, затем из свободной казны.\n\n"
@@ -1535,6 +1539,18 @@ class Gov(commands.Cog):
                                role_ids=[role.id for role in ctx.author.roles])
         await ctx.send(embed=to_embed(resp), view=ActionView(
             self.eco, resp, ctx.guild.id if ctx.guild else None) if resp["buttons"] else None)
+
+    @commands.command(name="чек", aliases=["чеки", "receipt"])
+    async def receipt_cmd(self, ctx, *, args: str = ""):
+        words = args.split()
+        if not words:
+            resp = self.eco.receipts_card(5, uid=ctx.author.id)
+        else:
+            receipt = self.eco.receipt(words[0])
+            if not receipt:
+                return await ctx.send(embed=to_embed(err("Чек не найден.")))
+            resp = self.eco.receipt_card(receipt)
+        await ctx.send(embed=to_embed(resp))
 
     @commands.command(name="арест")
     async def arrest(self, ctx, *, args: str = ""):

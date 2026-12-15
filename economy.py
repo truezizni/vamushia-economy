@@ -10,6 +10,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -187,6 +188,22 @@ class WorkCooldown(WalletError):
 
 class BudgetError(WalletError):
     """Ошибка статьи бюджета."""
+
+
+_MENTION_RE = re.compile(r"<@!?(\d+)>")
+
+
+def _split_mentions(tokens):
+    """Вынимает первое упоминание пользователя из списка слов."""
+    uid = ""
+    rest = []
+    for token in tokens:
+        match = _MENTION_RE.fullmatch(str(token))
+        if match and not uid:
+            uid = match.group(1)
+        else:
+            rest.append(token)
+    return rest, uid
 
 
 def parse_amount(text):
@@ -962,6 +979,17 @@ class Economy:
         if not isinstance(log, list):
             log = []
             st["log"] = log
+        receipts = st.get("receipts")
+        if not isinstance(receipts, dict):
+            receipts = {}
+            st["receipts"] = receipts
+        next_receipt = int(num(st.get("next_receipt"), 1))
+        if next_receipt < 1:
+            next_receipt = 1
+        for key in receipts:
+            if str(key).isdigit():
+                next_receipt = max(next_receipt, int(key) + 1)
+        st["next_receipt"] = next_receipt
         for key, spec in DEFAULT_ARTICLES.items():
             raw = articles.get(key)
             if not isinstance(raw, dict):
@@ -1034,7 +1062,8 @@ class Economy:
                 "amount": amt, "gov": self.treasury_balance(),
                 "budget": self.budget_total()}
 
-    def withdraw_article(self, name, amount=None, admin=None, guild_id=0):
+    def withdraw_article(self, name, amount=None, admin=None, guild_id=0,
+                         to=None):
         art = self.article(name)
         if not art:
             raise BudgetError("Статья не найдена.")
@@ -1050,17 +1079,21 @@ class Economy:
         if amt > available:
             raise BudgetError(
                 f"В статье только {fmt(available)}.")
+        key = self._article_key(name)
         art["balance"] = available - amt
         self._credit_gov(amt)
-        self._budget_log("withdraw", self._article_key(name), amt,
+        self._budget_log("withdraw", key, amt,
                          admin=admin, guild_id=guild_id)
+        receipt = self._create_receipt(
+            "withdraw", art, amt, admin=admin, guild_id=guild_id,
+            kind="empty" if amount is None else "withdraw", to=to)
         self.save()
-        return {"article": dict(art, key=self._article_key(name)),
+        return {"article": dict(art, key=key),
                 "amount": amt, "gov": self.treasury_balance(),
-                "budget": self.budget_total()}
+                "budget": self.budget_total(), "receipt": receipt}
 
     def spend_article(self, name, amount, purpose="расход", admin=None,
-                      guild_id=0):
+                      guild_id=0, to=None):
         art = self.article(name)
         if not art:
             raise BudgetError("Статья не найдена.")
@@ -1070,17 +1103,21 @@ class Economy:
         available = num(art.get("balance"))
         if amt > available:
             raise BudgetError(f"В статье только {fmt(available)}.")
+        key = self._article_key(name)
         art["balance"] = available - amt
         art["spent"] = num(art.get("spent")) + amt
         counter = art.get("counter")
         if counter:
             self.d["cfg"][counter] = num(self.d["cfg"].get(counter)) + amt
-        key = self._article_key(name)
         self._budget_log("spend", key, amt, admin=admin, guild_id=guild_id,
                          purpose=purpose)
+        receipt = self._create_receipt(
+            "spend", art, amt, admin=admin, guild_id=guild_id,
+            kind="spend", purpose=purpose, to=to)
         self.save()
         return {"article": dict(art, key=key), "amount": amt,
-                "gov": self.treasury_balance(), "budget": self.budget_total()}
+                "gov": self.treasury_balance(), "budget": self.budget_total(),
+                "receipt": receipt}
 
     def delete_article(self, name, admin=None, guild_id=0):
         key = self._article_key(name)
@@ -1114,6 +1151,248 @@ class Economy:
 
     def budget_history(self, limit=5):
         return list(self._budget_state()["log"][-max(1, int(limit)):])
+
+    def _create_receipt(self, action, art, amount, admin=None, guild_id=0,
+                        purpose="", kind="", to=None):
+        state = self._budget_state()
+        rid = int(state["next_receipt"])
+        state["next_receipt"] = rid + 1
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        to_uid = str(to or "").strip()
+        if not to_uid.isdigit():
+            to_uid = ""
+        receipt = {
+            "id": str(rid), "ts": now,
+            "action": str(action), "kind": str(kind or action),
+            "article": self._article_key(art.get("title") or ""),
+            "title": str(art.get("title") or ""),
+            "amount": num(amount),
+            "balance_after": num(art.get("balance")),
+            "gov": self.treasury_balance(),
+            "budget": self.budget_total(),
+            "admin": str(admin or ""),
+            "guild": str(guild_id or 0),
+            "purpose": str(purpose or ""),
+            "to": to_uid,
+            "given_by": str(admin or "") if to_uid else "",
+            "given_at": now if to_uid else "",
+        }
+        receipts = state["receipts"]
+        receipts[str(rid)] = receipt
+        if len(receipts) > 1000:
+            indexed = sorted(
+                receipts.items(),
+                key=lambda item: (int(item[0])
+                                  if str(item[0]).isdigit() else 0))
+            for old_key, _ in indexed[:-1000]:
+                receipts.pop(old_key, None)
+        return dict(receipt)
+
+    @staticmethod
+    def _receipt_id(ref):
+        raw = str(ref or "").strip().lstrip("#№").strip()
+        if raw.casefold().startswith("чек"):
+            raw = raw[3:].lstrip("#№ ").strip()
+        return str(int(raw)) if raw.isdigit() else ""
+
+    def receipt(self, ref):
+        rid = self._receipt_id(ref)
+        if not rid:
+            return None
+        raw = self._budget_state()["receipts"].get(rid)
+        return dict(raw) if isinstance(raw, dict) else None
+
+    def receipts(self, limit=10):
+        rows = []
+        for key, raw in self._budget_state()["receipts"].items():
+            if isinstance(raw, dict):
+                rows.append((int(key) if str(key).isdigit() else 0, raw))
+        rows.sort(key=lambda item: item[0], reverse=True)
+        count = max(1, min(100, int(num(limit, 10) or 10)))
+        return [dict(raw) for _, raw in rows[:count]]
+
+    def receipts_for(self, uid, limit=5):
+        uid = str(uid or "")
+        return [row for row in self.receipts(100)
+                if str(row.get("to") or "") == uid][:max(1, int(limit))]
+
+    def give_receipt(self, ref, uid, admin=None, guild_id=0):
+        rid = self._receipt_id(ref)
+        receipts = self._budget_state()["receipts"]
+        raw = receipts.get(rid) if rid else None
+        if not isinstance(raw, dict):
+            raise BudgetError("Чек не найден.")
+        uid = str(uid or "").strip()
+        if not uid.isdigit():
+            raise BudgetError(
+                "Укажи получателя: `!цб чек <номер> @человек`.")
+        raw["to"] = uid
+        raw["given_by"] = str(admin or "")
+        raw["given_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.save()
+        return dict(raw)
+
+    @staticmethod
+    def _receipt_label(receipt):
+        action = str(receipt.get("kind") or receipt.get("action") or "")
+        return {
+            "empty": "обнуление статьи",
+            "withdraw": "возврат из статьи в казну",
+            "spend": "расход из статьи",
+        }.get(action, action or "операция")
+
+    @staticmethod
+    def _receipt_line(receipt):
+        rid = str(receipt.get("id") or "0").zfill(6)
+        label = {
+            "empty": "обнуление", "withdraw": "возврат", "spend": "расход",
+        }.get(str(receipt.get("kind") or receipt.get("action") or ""),
+              str(receipt.get("action") or ""))
+        to_uid = str(receipt.get("to") or "")
+        target = f" → <@{to_uid}>" if to_uid else ""
+        when = str(receipt.get("ts") or "")[5:16].replace("T", " ")
+        title = receipt.get("title") or receipt.get("article") or ""
+        return (f"🧾 № {rid} · {label} · **{title}** · "
+                f"**{fmt(receipt.get('amount'))}**{target} · {when}")
+
+    def receipt_card(self, receipt):
+        if isinstance(receipt, (str, int)):
+            receipt = self.receipt(receipt)
+        if not isinstance(receipt, dict):
+            raise BudgetError("Чек не найден.")
+        rid = str(receipt.get("id") or "0").zfill(6)
+        title = receipt.get("title") or receipt.get("article") or ""
+        to_uid = str(receipt.get("to") or "").strip()
+        admin = str(receipt.get("admin") or "").strip()
+        lines = [
+            f"Статья: **{title}**",
+            f"Операция: **{self._receipt_label(receipt)}**",
+            f"Сумма: **{fmt(receipt.get('amount'))}**",
+            f"Остаток статьи после: **{fmt(receipt.get('balance_after'))}**",
+            f"Казна: **{fmt(receipt.get('gov'))}** · "
+            f"в статьях: **{fmt(receipt.get('budget'))}**",
+        ]
+        purpose = str(receipt.get("purpose") or "").strip()
+        if purpose:
+            lines.append(f"Назначение: {purpose}")
+        lines.append(f"Кому выдан: {f'<@{to_uid}>' if to_uid else 'не указан'}")
+        if admin:
+            lines.append(f"Оформил: {f'<@{admin}>' if admin.isdigit() else admin}")
+        when = str(receipt.get("ts") or "")
+        if when:
+            lines.append(f"Дата: {when[:10]} {when[11:16]} UTC")
+        footer = (f"Передать: !цб чек {rid} @человек · "
+                  f"Проверить: !чек {rid}")
+        return self.msg(f"🧾 Чек № {rid}", "\n".join(lines), "f1c40f", footer)
+
+    def receipts_card(self, limit=10, uid=None):
+        if uid is not None:
+            rows = self.receipts_for(uid, limit)
+            title = "🧾 Мои чеки"
+            empty = "Тебе пока не передавали чеки."
+        else:
+            rows = self.receipts(limit)
+            title = "🧾 Чеки"
+            empty = ("Чеков пока нет. Обнули статью: "
+                     "`!цб статья обнулить зарплаты`.")
+        lines = [self._receipt_line(row) for row in rows] if rows else [empty]
+        if rows:
+            lines += ["", "Открыть: `!чек <номер>` · "
+                          "Передать: `!цб чек <номер> @человек`"]
+        return self.msg(title, "\n".join(lines), "3498db")
+
+    def _receipt_given_msg(self, receipt):
+        card = self.receipt_card(receipt)
+        rid = str(receipt.get("id") or "0").zfill(6)
+        card["title"] = f"🧾 Чек № {rid} выдан"
+        card["color"] = "2ecc71"
+        card["description"] = (
+            f"Получатель: <@{receipt.get('to')}> · проверить: `!чек {rid}`\n\n"
+            + card["description"])
+        return card
+
+    def _budget_entry_line(self, entry):
+        labels = {"allocate": "выделено", "withdraw": "возврат",
+                  "spend": "расход", "create": "создана",
+                  "delete": "удалена"}
+        action_raw = str(entry.get("action") or "")
+        action = labels.get(action_raw, action_raw)
+        key = str(entry.get("article") or "")
+        art = self._budget_state()["articles"].get(key)
+        title = art["title"] if isinstance(art, dict) else key
+        amount = num(entry.get("amount"))
+        when = str(entry.get("ts") or "")[5:16].replace("T", " ")
+        line = (f"{when} · {action} · **{title}** · "
+                f"**{fmt_signed(amount)}**")
+        purpose = str(entry.get("purpose") or "").strip()
+        if purpose:
+            line += f" · {purpose}"
+        admin = str(entry.get("admin") or "").strip()
+        if admin:
+            line += f" · {f'<@{admin}>' if admin.isdigit() else admin}"
+        return line
+
+    def _parse_report_args(self, tokens):
+        tokens = list(tokens)
+        limit = 10
+        if tokens and tokens[-1].isdigit() and 1 <= int(tokens[-1]) <= 50:
+            candidate = " ".join(tokens[:-1])
+            if not candidate or self.article(candidate):
+                limit = int(tokens.pop())
+        name = " ".join(tokens).strip()
+        return name or None, limit
+
+    def article_report(self, name=None, limit=10):
+        limit = max(1, min(50, int(num(limit, 10) or 10)))
+        if name:
+            art = self.article(name)
+            if not art:
+                raise BudgetError("Статья не найдена.")
+            key = self._article_key(name)
+            log = [entry for entry in self._budget_state()["log"]
+                   if str(entry.get("article")) == key]
+            spent_log = sum(num(entry.get("amount")) for entry in log
+                            if entry.get("action") == "spend")
+            lines = [
+                f"Статья: **{art['title']}**",
+                f"Остаток: **{fmt(art['balance'])}**",
+                f"Израсходовано всего: **{fmt(art['spent'])}**",
+                f"Операций в журнале: **{len(log)}** · "
+                f"расход по журналу: **{fmt(spent_log)}**",
+                "",
+                f"**Последние операции (до {limit})**",
+            ]
+            if log:
+                lines.extend(self._budget_entry_line(entry)
+                             for entry in reversed(log[-limit:]))
+            else:
+                lines.append("Операций пока нет.")
+            return self.msg(f"📊 Отчёт о тратах · {art['title']}",
+                            "\n".join(lines), "3498db")
+        articles = self.articles()
+        total_spent = sum(num(art.get("spent")) for art in articles)
+        lines = [
+            f"Казна: **{fmt(self.treasury_balance())}** · "
+            f"в статьях: **{fmt(self.budget_total())}**",
+            f"Израсходовано по статьям: **{fmt(total_spent)}**",
+            "",
+            "**По статьям**",
+        ]
+        for art in articles[:20]:
+            lines.append(f"**{art['title']}** — остаток "
+                         f"**{fmt(art['balance'])}** · расход "
+                         f"**{fmt(art['spent'])}**")
+        if len(articles) > 20:
+            lines.append(f"… ещё статей: **{len(articles) - 20}**")
+        spend_log = [entry for entry in self._budget_state()["log"]
+                     if entry.get("action") == "spend"]
+        lines += ["", f"**Последние траты (до {limit})**"]
+        if spend_log:
+            lines.extend(self._budget_entry_line(entry)
+                         for entry in reversed(spend_log[-limit:]))
+        else:
+            lines.append("Трат пока нет.")
+        return self.msg("📊 Отчёт о тратах", "\n".join(lines), "3498db")
 
     # ---------- казна и эмиссия ----------
     def treasury_balance(self):
@@ -2524,7 +2803,9 @@ class Economy:
             "",
             "Выделить из казны: `!цб статья выделить зарплаты 50000`",
             "Вернуть в казну: `!цб статья снять зарплаты 10000`",
-            "Опустошить статью: `!цб статья обнулить зарплаты`",
+            "Опустошить статью: `!цб статья обнулить зарплаты [@кому]`",
+            "Отчёт о тратах: `!цб статья отчёт [статья] [N]`",
+            "Чеки: `!цб чеки` · `!цб чек <номер> [@кому]`",
             "Создать свою: `!цб статья добавить ремонт`",
             "Удалить свою: `!цб статья удалить ремонт`",
         ]
@@ -2680,6 +2961,55 @@ class Economy:
                      f"инфляция: **{n2(rec['infl'])}%**\n"
                      f"Казна-бюджет: **{fmt(rec['gov'])}**")
             return self.msg(title, desc, color)
+        if a1 in ("чек", "чеки", "receipt", "receipts"):
+            tokens = list(args[1:])
+            if not tokens:
+                return self.receipts_card(10)
+            action = tokens[0].lower()
+            if action in ("список", "list"):
+                limit = 10
+                tail = tokens[1:]
+                if tail and tail[-1].isdigit():
+                    limit = max(1, min(50, int(tail[-1])))
+                return self.receipts_card(limit)
+            try:
+                if action in ("выдать", "дать", "передать", "give", "assign"):
+                    rest, uid = _split_mentions(tokens[1:])
+                    if not uid and len(rest) >= 2 and rest[1].isdigit():
+                        uid, rest = rest[1], [rest[0]]
+                    if not rest or not uid:
+                        return self.msg(
+                            "🧾 Чек",
+                            "`!цб чек <номер> @человек` — передать чек.\n"
+                            "`!цб чеки` — последние чеки.",
+                            "e74c3c")
+                    receipt = self.give_receipt(
+                        rest[0], uid, admin=admin, guild_id=guild_id)
+                    return self._receipt_given_msg(receipt)
+                rest, uid = _split_mentions(tokens)
+                if uid:
+                    if not rest:
+                        return self.msg(
+                            "🧾 Чек",
+                            "Укажи номер: `!цб чек <номер> @человек`.",
+                            "e74c3c")
+                    receipt = self.give_receipt(
+                        rest[0], uid, admin=admin, guild_id=guild_id)
+                    return self._receipt_given_msg(receipt)
+                receipt = self.receipt(tokens[0])
+                if not receipt:
+                    return self.msg("🧾 Чек",
+                                    "Чек с таким номером не найден.",
+                                    "e74c3c")
+                return self.receipt_card(receipt)
+            except BudgetError as e:
+                return self.msg("🧾 Чек", str(e), "e74c3c")
+        if a1 in ("отчёт", "отчет", "report", "траты"):
+            name, limit = self._parse_report_args(args[1:])
+            try:
+                return self.article_report(name, limit)
+            except (BudgetError, ValueError) as e:
+                return self.msg("📊 Отчёт о тратах", str(e), "e74c3c")
         if a1 in ("статья", "статьи", "article", "articles", "бюджет"):
             tokens = args[1:]
             if not tokens:
@@ -2708,9 +3038,13 @@ class Economy:
                                     f"Казна: **{fmt(rec['gov'])}** · "
                                     f"в статьях: **{fmt(rec['budget'])}**",
                                     "2ecc71")
+                if action in ("отчёт", "отчет", "report", "траты", "история"):
+                    name, limit = self._parse_report_args(rest)
+                    return self.article_report(name, limit)
                 if action in ("снять", "вернуть", "withdraw",
                               "опустошить", "обнулить", "очистить",
                               "empty", "zero", "clear"):
+                    rest, recipient = _split_mentions(rest)
                     if not rest:
                         return self.msg("📊 Статья",
                                         "`!цб статья снять <название> [сумма|все]`\n"
@@ -2730,32 +3064,58 @@ class Economy:
                             name = rest[:-1]
                     rec = self.withdraw_article(
                         " ".join(name), amount, admin=admin,
-                        guild_id=guild_id)
+                        guild_id=guild_id, to=recipient or None)
                     title = ("📊 Статья обнулена"
                              if action in ("опустошить", "обнулить", "очистить",
                                            "empty", "zero", "clear")
                              else "📊 Средства возвращены")
-                    return self.msg(title,
-                                    f"**{rec['article']['title']}** → "
-                                    f"**{fmt(rec['amount'])}** в казну\n"
-                                    f"Остаток статьи: "
-                                    f"**{fmt(rec['article']['balance'])}**\n"
-                                    f"Казна: **{fmt(rec['gov'])}** · "
-                                    f"в статьях: **{fmt(rec['budget'])}**",
-                                    "2ecc71")
+                    desc = (f"**{rec['article']['title']}** → "
+                            f"**{fmt(rec['amount'])}** в казну\n"
+                            f"Остаток статьи: "
+                            f"**{fmt(rec['article']['balance'])}**\n"
+                            f"Казна: **{fmt(rec['gov'])}** · "
+                            f"в статьях: **{fmt(rec['budget'])}**")
+                    receipt = rec.get("receipt")
+                    footer = ""
+                    if receipt:
+                        rid = str(receipt.get("id") or "0").zfill(6)
+                        desc += f"\n🧾 Чек: **№ {rid}**"
+                        if receipt.get("to"):
+                            desc += f" · получатель <@{receipt['to']}>"
+                        desc += (f"\nПосмотреть: `!цб чек {rid}` · "
+                                 f"передать: `!цб чек {rid} @человек`")
+                        footer = f"Чек № {rid} · !чек {rid}"
+                    return self.msg(title, desc, "2ecc71", footer)
                 if action in ("расход", "потратить", "spend"):
-                    if len(rest) < 2 or try_num(rest[-1]) is None:
-                        return self.msg("📊 Статья",
-                                        "`!цб статья расход <название> <сумма>`",
-                                        "e74c3c")
+                    rest, recipient = _split_mentions(rest)
+                    amount_idx = None
+                    for idx in range(len(rest) - 1, 0, -1):
+                        if try_num(rest[idx]) is not None:
+                            amount_idx = idx
+                            break
+                    if amount_idx is None:
+                        return self.msg(
+                            "📊 Статья",
+                            "`!цб статья расход <название> <сумма> "
+                            "[@кому] [назначение]`",
+                            "e74c3c")
+                    name = " ".join(rest[:amount_idx])
+                    value = rest[amount_idx]
+                    purpose = " ".join(rest[amount_idx + 1:]).strip() or "расход"
                     rec = self.spend_article(
-                        " ".join(rest[:-1]), rest[-1], admin=admin,
-                        guild_id=guild_id)
-                    return self.msg("📊 Расход из статьи",
-                                    f"**{rec['article']['title']}** → "
-                                    f"**{fmt(rec['amount'])}**\n"
-                                    f"Остаток: **{fmt(rec['article']['balance'])}**",
-                                    "e67e22")
+                        name, value, purpose=purpose, admin=admin,
+                        guild_id=guild_id, to=recipient or None)
+                    desc = (f"**{rec['article']['title']}** → "
+                            f"**{fmt(rec['amount'])}**\n"
+                            f"Остаток: **{fmt(rec['article']['balance'])}**")
+                    receipt = rec.get("receipt")
+                    footer = ""
+                    if receipt:
+                        rid = str(receipt.get("id") or "0").zfill(6)
+                        desc += f"\n🧾 Чек: **№ {rid}**"
+                        footer = f"Чек № {rid} · !чек {rid}"
+                    return self.msg("📊 Расход из статьи", desc,
+                                    "e67e22", footer)
                 if action in ("удалить", "delete"):
                     rec = self.delete_article(" ".join(rest), admin=admin,
                                               guild_id=guild_id)
@@ -2770,10 +3130,12 @@ class Economy:
                             "`!цб статья` — список\n"
                             "`!цб статья добавить <название>`\n"
                             "`!цб статья выделить <название> <сумма>`\n"
-                            "`!цб статья снять <название> [сумма|все]`\n"
-                            "`!цб статья обнулить <название>`\n"
-                            "`!цб статья расход <название> <сумма>`\n"
-                            "`!цб статья удалить <название>`",
+                            "`!цб статья снять <название> [сумма|все] [@кому]`\n"
+                            "`!цб статья обнулить <название> [@кому]`\n"
+                            "`!цб статья расход <название> <сумма> [@кому]`\n"
+                            "`!цб статья отчёт [название] [N]`\n"
+                            "`!цб статья удалить <название>`\n"
+                            "`!цб чек <номер> [@кому]` · `!цб чеки`",
                             "e74c3c")
         if a1 == "миграция":
             n = self.migrate()
