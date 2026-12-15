@@ -200,6 +200,8 @@ def set_price(eco: Economy, key: str, arg: str) -> dict:
         value = float(raw.replace(",", "."))
     except ValueError:
         raise BusinessError("Использование: `!биржа цена <ID> <+N|-N|=N|+N%|-N%>`") from None
+    if not math.isfinite(value):
+        raise BusinessError("Цена должна быть конечным числом.")
     delta = c["price"] * value / 100 if pct else value
     new = _rnd(c["price"] + delta) if sign == "+" else (
         _rnd(c["price"] - delta) if sign == "-" else _rnd(delta))

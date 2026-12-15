@@ -10,7 +10,8 @@ from unittest.mock import patch
 import business
 import civic
 import market
-from economy import AccountError, Economy, WalletError
+from economy import (AccountError, Economy, InsufficientFunds, TheftError,
+                     WalletError, parse_amount)
 
 UID = "1" * 18
 OTHER = "2" * 18
@@ -162,6 +163,148 @@ class AtomicSaveTest(Base):
         self.eco.save()
         self.assertFalse(self.path.with_name(self.path.name + ".tmp").exists())
         json.loads(self.path.read_text("utf-8"))
+
+
+class RpAndPopulationTest(Base):
+    def test_empty_rp_value_does_not_zero_treasury(self):
+        gov = self.eco.d["cfg"]["gov"]
+        rec = self.eco.handle("!цб рп gov")
+        self.assertIn("конечным числом", rec["description"])
+        self.assertEqual(self.eco.d["cfg"]["gov"], gov)
+
+    def test_nan_and_bad_sync_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.eco.set_rp("gdp", "nan")
+        with self.assertRaises(ValueError):
+            self.eco.set_rp("sync", "2")
+
+    def test_population_rejects_invalid_values(self):
+        pop = self.eco.d["pop"]
+        for value in ("", "-100", "nan", "inf", "1.5"):
+            self.eco.handle(f"!цб население {value}".strip())
+            self.assertEqual(self.eco.d["pop"], pop)
+        self.eco.handle("!цб население 123456")
+        self.assertEqual(self.eco.d["pop"], 123456)
+
+
+class TransferFeeTest(Base):
+    def test_small_transfer_pays_at_least_one_fee(self):
+        self.eco.set_setting(0, "перевод.комиссия", 50)
+        gov = self.eco.treasury_balance()
+        rec = self.eco.transfer(UID, OTHER, 1, 0)
+        self.assertEqual(rec["fee"], 1)
+        self.assertEqual(rec["total"], 2)
+        self.assertEqual(self.eco.treasury_balance(), gov + 1)
+
+
+class TheftEdgeTest(Base):
+    def test_negative_bank_does_not_pay_thief(self):
+        thief = self.eco.get_account(UID)
+        thief["cash"], thief["bank"] = 0.0, -50.0
+        victim = self.eco.get_account(OTHER)
+        victim["cash"] = 10000.0
+        rec = self.eco.steal(UID, OTHER, 1000, rng=lambda: 0.99)
+        self.assertEqual(rec["fine"], 0)
+        self.assertEqual(thief["cash"], 0)
+        self.assertEqual(thief["bank"], -50)
+        self.assertEqual(victim["cash"], 10000)
+
+    def test_fractional_cash_is_not_rounded_up(self):
+        self.eco.set_setting(0, "кража.минимум", 1)
+        victim = self.eco.get_account(OTHER)
+        victim["cash"] = 0.6
+        with self.assertRaises(TheftError):
+            self.eco.steal(UID, OTHER, None)
+        self.assertEqual(victim["cash"], 0.6)
+
+    def test_fractional_arrest_and_release_do_not_create_money(self):
+        acc = self.eco.get_account(UID)
+        acc["cash"], acc["bank"], acc["reserve"] = 0.6, 0.0, 0.0
+        with self.assertRaises(ValueError):
+            self.eco.arrest(UID)
+        self.assertEqual((acc["cash"], acc["reserve"]), (0.6, 0.0))
+        acc["reserve"] = 0.6
+        with self.assertRaises(ValueError):
+            self.eco.release(UID)
+        self.assertEqual((acc["cash"], acc["reserve"]), (0.6, 0.6))
+
+    def test_bind_keeps_account_debt(self):
+        acc = self.eco.get_account(OTHER)
+        acc["acct"], acc["bank"] = False, -50.0
+        self.eco.bind_account(OTHER, BANK_KEY)
+        self.assertTrue(acc["acct"])
+        self.assertEqual(acc["bank"], -50)
+
+
+class FractionalBudgetTest(Base):
+    def test_partial_spend_keeps_treasury_non_negative(self):
+        self.eco.d["cfg"]["gov"] = 0.6
+        paid = self.eco._spend_gov(10, "spent_jobs", "тест",
+                                   allow_partial=True)
+        self.assertAlmostEqual(paid, 0.6)
+        self.assertEqual(self.eco.treasury_balance(), 0)
+        self.assertAlmostEqual(self.eco.d["cfg"]["spent_jobs"], 0.6)
+
+    def test_article_balance_not_overdrawn_by_rounding(self):
+        art = self.eco.article("зарплаты")
+        art["balance"] = 10.6
+        gov = self.eco.treasury_balance()
+        paid = self.eco._spend_gov(20, "spent_jobs", "тест")
+        self.assertEqual(paid, 20)
+        self.assertEqual(art["balance"], 0)
+        self.assertAlmostEqual(self.eco.treasury_balance(), gov - 9.4)
+
+    def test_fractional_article_withdraw_and_delete_return_exact_sum(self):
+        self.eco.create_article("дробь")
+        self.eco.d["budget"]["articles"]["дробь"]["balance"] = 0.6
+        gov = self.eco.treasury_balance()
+        rec = self.eco.withdraw_article("дробь")
+        self.assertAlmostEqual(rec["amount"], 0.6)
+        self.assertEqual(self.eco.article("дробь")["balance"], 0)
+        self.assertAlmostEqual(self.eco.treasury_balance(), gov + 0.6)
+
+        self.eco.create_article("дробь2")
+        self.eco.d["budget"]["articles"]["дробь2"]["balance"] = 0.6
+        gov = self.eco.treasury_balance()
+        rec = self.eco.delete_article("дробь2")
+        self.assertAlmostEqual(rec["returned"], 0.6)
+        self.assertAlmostEqual(self.eco.treasury_balance(), gov + 0.6)
+
+    def test_article_name_ending_with_number_is_withdrawn_fully(self):
+        self.eco.create_article("фонд 2024")
+        self.eco.allocate_article("фонд 2024", 500)
+        rec = self.eco.handle("!цб статья снять фонд 2024")
+        self.assertIn("500", rec["description"])
+        self.assertEqual(self.eco.article("фонд 2024")["balance"], 0)
+
+
+class DeflationMetricsTest(Base):
+    def test_negative_inflation_uses_deflator(self):
+        self.eco.d["accounts"] = {
+            UID: {"cash": 500.0, "bank": 0.0, "reserve": 0.0,
+                  "acct": True, "bank_id": BANK_KEY}}
+        self.eco.d["deposits"] = {}
+        self.eco.d["companies"] = []
+        self.eco.d["cfg"].update({"gov": 0, "sec_h": 1000,
+                                  "base_m": 3000, "usd": 100})
+        self.eco.refresh_people()
+        m = self.eco.metrics()
+        self.assertAlmostEqual(m["infl"], -50)
+        self.assertAlmostEqual(m["real_ex"], 50)
+        self.assertAlmostEqual(m["gdp_real"], m["gdp"] * 2)
+        self.assertAlmostEqual(m["avg_salary_real"], m["avg_salary"] * 2)
+
+
+class NonFiniteInputTest(Base):
+    def test_parse_amount_rejects_infinity_and_nan(self):
+        for value in ("inf", "-inf", "nan"):
+            with self.assertRaises(ValueError):
+                parse_amount(value)
+
+    def test_num_returns_default_for_non_finite(self):
+        from economy import num
+        self.assertEqual(num("nan"), 0)
+        self.assertEqual(num("inf"), 0)
 
 
 if __name__ == "__main__":

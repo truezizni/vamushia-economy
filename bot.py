@@ -632,6 +632,15 @@ class BankPickerView(discord.ui.View):
             return await inter.response.send_message(
                 "❌ Ты банкрот. Все экономические операции заблокированы.", ephemeral=True)
         key = (inter.data.get("values") or [""])[0]
+        # Между показом списка и кликом банк могли закрыть или лишить
+        # лицензии — привязываться к нему уже нельзя.
+        bank = business.find(self.cog.eco, key)
+        if (not bank or bank["kind"] != "банк" or bank["status"] != "A"
+                or not business.licensed(bank)):
+            return await inter.response.send_message(
+                embed=to_embed(err("❌ Этот банк больше недоступен. "
+                                   "Открой `!баланс` и выбери другой.")),
+                ephemeral=True)
         try:
             self.cog.eco.bind_account(self.member.id, key, switch=self.switch)
             role = await self.cog.grant_bank_role(inter.user)
@@ -2249,8 +2258,10 @@ class Gov(commands.Cog):
         tokens = [p for p in args.split() if not p.startswith("<@")]
         if target is None and len(tokens) >= 2 and tokens[0].isdigit():
             target = await get_member(ctx.guild, int(tokens[0]))
-            if target:
-                tokens = tokens[1:]
+            if not target:
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Получатель с таким ID не найден на сервере.")))
+            tokens = tokens[1:]
         if target is None:
             target = ctx.author
         if getattr(target, "bot", False):
@@ -3224,6 +3235,7 @@ class Gov(commands.Cog):
                     added = True
                 except (discord.HTTPException, discord.Forbidden):
                     added = False
+        result["added"] = added
         if announce:
             e = self._auction_result_embed(result, role, added)
             await self._auction_send(channel, e)
@@ -3386,7 +3398,8 @@ class Gov(commands.Cog):
         for result in settled:
             role = await self._auction_role(ctx.guild, result["role"])
             await self._auction_send(
-                ctx.channel, self._auction_result_embed(result, role))
+                ctx.channel, self._auction_result_embed(
+                    result, role, result.get("added", False)))
 
     @commands.command(name="событие", aliases=["события", "event", "events"])
     async def event_cmd(self, ctx, *, args: str = ""):

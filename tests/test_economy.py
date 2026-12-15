@@ -73,7 +73,7 @@ class EconomyTest(unittest.TestCase):
 
     def test_bad_input_does_not_crash(self):
         self.auth = self.eco.handle("!цб рп gdp abc")
-        self.assertIn("Записано", self.auth["title"])
+        self.assertIn("конечным числом", self.auth["description"])
         self.eco.d["companies"] = [{"price": None}]
         self.eco.refresh_companies()
 
@@ -86,7 +86,7 @@ class EconomyTest(unittest.TestCase):
         self.assertNotIn("M2", m)
         self.assertNotIn("rp_m2", m)
         self.assertEqual(m["money"], m["cash"] + m["bank"] + m["gov"]
-                         + m["capital"] + m["sec_tot"])
+                         + m["capital"] + m["sec_tot"] + m["reserve"])
         self.assertAlmostEqual(m["avg_salary"], m["gdp"] / m["pop"])
         self.assertAlmostEqual(m["avg_salary_usd"],
                                m["avg_salary"] / m["usd"])

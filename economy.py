@@ -85,18 +85,19 @@ def num(v, d=0.0):
     if v is None or v == "":
         return d
     try:
-        return float(str(v).replace(" ", "").replace(",", "."))
-    except ValueError:
+        value = float(str(v).replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
         return d
+    return value if math.isfinite(value) else d
 
 
 def try_num(v):
-    """Возвращает число или None, не подменяя ошибку нулём."""
+    """Возвращает конечное число или None, не подменяя ошибку нулём."""
     try:
         value = float(str(v).replace(" ", "").replace(",", "."))
     except (TypeError, ValueError):
         return None
-    return value
+    return value if math.isfinite(value) else None
 
 
 def _f(x, d=0):
@@ -197,6 +198,8 @@ def parse_amount(text):
         value = float(t)
     except ValueError:
         raise ValueError("Укажи сумму числом или `все`.") from None
+    if not math.isfinite(value):
+        raise ValueError("Сумма должна быть конечным числом.")
     if value <= 0:
         raise ValueError("Сумма должна быть больше нуля.")
     return round(value)
@@ -350,7 +353,15 @@ class Economy:
         attr = RP_KEYS.get(key)
         if not attr:
             raise KeyError(key)
-        self.d["cfg"][attr] = int(num(value)) if attr == "sync" else num(value)
+        number = try_num(value)
+        if number is None:
+            raise ValueError("Значение должно быть конечным числом.")
+        if attr == "sync":
+            if number not in (0, 1):
+                raise ValueError("sync принимает только 0 или 1.")
+            self.d["cfg"][attr] = int(number)
+        else:
+            self.d["cfg"][attr] = number
         self.save()
         return attr, self.d["cfg"][attr]
 
@@ -392,10 +403,11 @@ class Economy:
     def arrest(self, uid, amount=None, admin=None):
         acc = self.get_account(uid)
         available = num(acc["cash"]) + num(acc["bank"])
-        amt = round(available) if amount is None else round(num(amount))
+        amt = (int(math.floor(available)) if amount is None
+               else round(num(amount)))
         if amt <= 0:
             raise ValueError("Сумма должна быть больше нуля.")
-        if amt > round(available):
+        if amt > available:
             raise InsufficientFunds(available)
         take_cash = min(num(acc["cash"]), amt)
         take_bank = amt - take_cash
@@ -411,10 +423,11 @@ class Economy:
     def release(self, uid, amount=None, admin=None):
         acc = self.get_account(uid)
         reserve = num(acc["reserve"])
-        amt = round(reserve) if amount is None else round(num(amount))
+        amt = (int(math.floor(reserve)) if amount is None
+               else round(num(amount)))
         if amt <= 0:
             raise ValueError("Сумма должна быть больше нуля.")
-        if amt > round(reserve):
+        if amt > reserve:
             raise InsufficientFunds(reserve)
         acc["reserve"] = reserve - amt
         acc["cash"] = num(acc["cash"]) + amt
@@ -456,8 +469,6 @@ class Economy:
             raise AccountError("У тебя уже открыт счёт.")
         if switch and str(acc["bank_id"]) == str(bank_key):
             raise AccountError("Счёт уже привязан к этому банку.")
-        if not acc["acct"]:
-            acc["bank"] = max(0.0, num(acc["bank"]))
         acc["acct"] = True
         acc["bank_id"] = str(bank_key)
         self.save()
@@ -486,11 +497,11 @@ class Economy:
         if wait > 0:
             raise TheftCooldown(wait)
         victim = self.get_account(target)
-        cash = round(num(victim["cash"]))
+        cash = num(victim["cash"])
         if cash <= 0:
             raise TheftError("У жертвы нет наличных — красть нечего.")
         minimum = int(self.setting(guild_id, "кража.минимум"))
-        amt = cash if amount is None else round(num(amount))
+        amt = int(math.floor(cash)) if amount is None else round(num(amount))
         if amt < minimum:
             raise TheftError(f"Минимальная сумма кражи — {fmt(minimum)}.")
         if amt > cash:
@@ -509,8 +520,9 @@ class Economy:
             available = num(thief["cash"]) + num(thief["bank"])
             fine_rate = num(self.setting(guild_id, "кража.штраф")) / 100
             fine_min = int(self.setting(guild_id, "кража.штраф_мин"))
-            fine = min(round(available), max(fine_min, round(amt * fine_rate)))
-            from_cash = min(num(thief["cash"]), fine)
+            fine = max(0, min(round(available),
+                              max(fine_min, round(amt * fine_rate))))
+            from_cash = min(max(0.0, num(thief["cash"])), fine)
             thief["cash"] = num(thief["cash"]) - from_cash
             thief["bank"] = num(thief["bank"]) - (fine - from_cash)
             victim["cash"] = num(victim["cash"]) + fine
@@ -971,7 +983,7 @@ class Economy:
             raise BudgetError("Статья не найдена.")
         available = num(art.get("balance"))
         if amount is None:
-            amt = round(available)
+            amt = max(0.0, available)
             if amt <= 0:
                 raise BudgetError("Статья уже пуста.")
         else:
@@ -1020,7 +1032,7 @@ class Economy:
         art = self._budget_state()["articles"].get(key)
         if not art:
             raise BudgetError("Статья не найдена.")
-        returned = round(num(art.get("balance")))
+        returned = max(0.0, num(art.get("balance")))
         if returned:
             self._credit_gov(returned)
         self._budget_state()["articles"].pop(key, None)
@@ -1084,7 +1096,7 @@ class Economy:
             return 0
         art = self._article_for(counter, article)
         art_balance = num(art.get("balance")) if art else 0.0
-        from_article = min(amt, round(art_balance))
+        from_article = min(amt, max(0.0, art_balance))
         remaining = amt - from_article
         balance = self.treasury_balance()
         if remaining > balance:
@@ -1096,7 +1108,7 @@ class Economy:
                     f"статьи {fmt(from_article)}).\n"
                     "Пополни казну: `!цб казна +<сумма>` или выдели статью: "
                     "`!цб статья выделить <статья> <сумма>`.")
-            remaining = round(balance)
+            remaining = max(0.0, balance)
             amt = from_article + remaining
             if amt <= 0:
                 return 0
@@ -1712,7 +1724,7 @@ class Economy:
         acc = self.get_account(sender)
         available = num(acc["cash"]) + num(acc["bank"])
         pct = num(self.setting(guild_id, "перевод.комиссия"))
-        fee = round(amt * pct / 100)
+        fee = math.ceil(amt * pct / 100) if pct > 0 else 0
         total = amt + fee
         if available < total:
             raise InsufficientFunds(available)
@@ -2191,8 +2203,8 @@ class Economy:
         budget_total = self.budget_total()
         M0 = cash + c["gov"] + budget_total
         M1 = M0 + bank_total
-        M2 = M1 + co["capital"] + sec
-        circ = M2 - reserve
+        M2 = M1 + co["capital"] + sec + reserve
+        circ = max(0.0, M2 - reserve)
         if c["base_m"] <= 0 and M2 > 0:
             # Первый расчёт фиксирует базу: любая последующая эмиссия
             # (казна, статьи или ЦБ) уже меняет инфляцию.
@@ -2201,7 +2213,10 @@ class Economy:
             self.save()
         infl = (M2 - c["base_m"]) / c["base_m"] * 100 if c["base_m"] > 0 else 0.0
         gdp = sec + co["capital"] * 0.25 + priv * 0.1
-        gdp_real = gdp / (1 + infl / 100) if infl > 0 else gdp
+        defl_factor = 1 + infl / 100
+        if not math.isfinite(defl_factor) or defl_factor <= 0:
+            defl_factor = 1.0
+        gdp_real = gdp / defl_factor
         defl = gdp / gdp_real * 100 if gdp_real > 0 else 100.0
         gdp_pc = gdp / pop if pop > 0 else 0.0
         avg_price = co["price_sum"] / co["price_cnt"] if co["price_cnt"] > 0 else 0.0
@@ -2209,7 +2224,7 @@ class Economy:
         ppp = basket / 1000
         gdp_ppp = gdp / ppp if ppp > 0 else 0.0
         ppp_dev = (ppp - c["usd"]) / c["usd"] * 100 if c["usd"] > 0 else 0.0
-        real_ex = c["usd"] * (1 + infl / 100) if infl > 0 else c["usd"]
+        real_ex = c["usd"] * defl_factor
         real_rate = c["cb"] - infl
         veloc = gdp / M2 if M2 > 0 else 0.0
         gov_sh = c["gov"] / M2 * 100 if M2 > 0 else 0.0
@@ -2225,7 +2240,7 @@ class Economy:
         else:
             rp_gdp, rp_m2 = c["rp_gdp"], c["rp_m2"]
             rp_priv, rp_gov, rp_spend = c["rp_priv"], c["rp_gov"], c["rp_spend"]
-        rp_gdp_real = rp_gdp / (1 + infl / 100) if infl > 0 else rp_gdp
+        rp_gdp_real = rp_gdp / defl_factor
         rp_tax = rp_priv * c["tax"] / 100
         rp_bal = rp_tax - rp_spend
         rp_def, rp_sur = max(0.0, -rp_bal), max(0.0, rp_bal)
@@ -2252,12 +2267,10 @@ class Economy:
         rp_dep_r = (rp_child + rp_old) / rp_wf * 100 if rp_wf > 0 else 0.0
         avg_salary = gdp / pop if pop > 0 else 0.0
         avg_salary_usd = avg_salary / c["usd"] if c["usd"] > 0 else 0.0
-        avg_salary_real = (avg_salary / (1 + infl / 100)
-                           if infl > 0 else avg_salary)
+        avg_salary_real = avg_salary / defl_factor
         rp_salary = rp_gdp / rp_wf if rp_wf > 0 else 0.0
         rp_salary_usd = rp_salary / c["usd"] if c["usd"] > 0 else 0.0
-        rp_salary_real = (rp_salary / (1 + infl / 100)
-                          if infl > 0 else rp_salary)
+        rp_salary_real = rp_salary / defl_factor
         money_pc = M2 / pop if pop > 0 else 0.0
         rp_money_pc = rp_m2 / RP_POP if RP_POP > 0 else 0.0
         emission = self.emission_summary()
@@ -2524,6 +2537,8 @@ class Economy:
             except KeyError:
                 return self.msg("!цб рп", "`!цб рп <ключ> <значение>`\n"
                     "ключи: `gov tax cb usd base sync gdp money priv rgov spend co sec1…sec6`", "e74c3c")
+            except ValueError as e:
+                return self.msg("!цб рп", str(e), "e74c3c")
             return self.msg("Записано", f"`{a2}` ({attr}) → **{n0(val)}**", "2ecc71")
         if a1 in ("казна", "treasury"):
             tokens = args[1:]
@@ -2642,7 +2657,10 @@ class Economy:
                     amount = None
                     name = rest
                     if action in ("снять", "вернуть", "withdraw"):
-                        if len(rest) >= 2 and try_num(rest[-1]) is not None:
+                        full_name = " ".join(rest)
+                        if len(rest) >= 2 and self.article(full_name):
+                            name = rest
+                        elif len(rest) >= 2 and try_num(rest[-1]) is not None:
                             amount = rest[-1]
                             name = rest[:-1]
                         elif (len(rest) >= 2
@@ -2700,7 +2718,13 @@ class Economy:
             return self.msg("Миграция", f"Перенесено полей: {n}.\n"
                             "Дальше: `!цб ко` и `!цб люди`.", "1abc9c")
         if a1 in ("население", "pop"):
-            self.d["pop"] = int(num(a2))
+            value = try_num(a2)
+            if value is None or value <= 0 or value != int(value):
+                return self.msg(
+                    "Население",
+                    "Укажи целое число больше нуля: `!цб население 1000000`.",
+                    "e74c3c")
+            self.d["pop"] = int(value)
             self.save()
             return self.msg("Население", f"Установлено: {n0(self.d['pop'])}", "3498db")
         return self.render(guild_id=guild_id, role_ids=role_ids)
