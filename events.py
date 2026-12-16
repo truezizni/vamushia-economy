@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import math
 import random
 import time
 from datetime import datetime, timezone
@@ -59,9 +60,10 @@ ALIASES = {
 
 def _num(value, default=0.0) -> float:
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
         return float(default)
+    return value if math.isfinite(value) else float(default)
 
 
 def _now() -> float:

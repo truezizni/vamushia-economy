@@ -15,6 +15,8 @@ except ModuleNotFoundError:
     discord = None
 else:
     import bot
+    import business
+    import civic
 
 
 def make_role(role_id, name):
@@ -307,6 +309,70 @@ class BotParsingRegressionsTest(unittest.IsolatedAsyncioTestCase):
         ctx = await self.invoke("!цб статья снять фонд 2024", admin)
         self.assertIn("фонд 2024", self.shown(ctx))
         self.assertEqual(self.eco.article("фонд 2024")["balance"], 0.0)
+
+    async def test_shop_price_accepts_spaced_name_and_amount(self):
+        admin = self.admin()
+        gid = self.guild.id
+        item = civic.shop_add(self.eco, gid, "Красная машина", 500)
+
+        ctx = await self.invoke("!магазин цена красная машина 1 000", admin)
+        self.assertIn("Цена изменена", self.shown(ctx))
+        self.assertIn("1 000", self.shown(ctx))
+        self.assertEqual(item["price"], 1000)
+
+        ctx = await self.invoke("!магазин цена 1 750", admin)
+        self.assertIn("Цена изменена", self.shown(ctx))
+        self.assertEqual(item["price"], 750)
+
+    async def test_shop_add_price_with_space(self):
+        admin = self.admin()
+        gid = self.guild.id
+
+        ctx = await self.invoke("!магазин добавить 1 000 Красная машина",
+                                admin)
+        self.assertIn("Цена: **1 000", self.shown(ctx))
+        item = civic.shop_item(self.eco, gid, "Красная машина")
+        self.assertIsNotNone(item)
+        self.assertEqual(item["price"], 1000)
+
+    async def test_exchange_price_with_space(self):
+        admin = self.admin()
+        key = "1234567890123"
+        business.add(self.eco, {
+            "key": key, "kind": "банк", "owner": str(admin.id),
+            "name": "Тест-банк", "desc": "", "total": 1000, "held": 0,
+            "price": 100, "open_price": 100, "capital": 100000,
+            "license": "LIC00001", "need": 0, "status": "A",
+            "low_since": 0, "div": 0, "div_at": 0, "round": 0,
+            "open_session": "",
+        })
+        self.eco.refresh_companies()
+
+        ctx = await self.invoke(f"!биржа цена {key} =1 000", admin)
+        self.assertIn("Стало: 1 000", self.shown(ctx))
+        self.assertEqual(business.find(self.eco, key)["price"], 1000)
+        ctx = await self.invoke(f"!биржа цена {key} +1 000", admin)
+        self.assertIn("Стало: 2 000", self.shown(ctx))
+        self.assertEqual(business.find(self.eco, key)["price"], 2000)
+
+    async def test_auction_spaced_amounts(self):
+        admin = self.admin()
+        gid = self.guild.id
+        self.eco.get_account(admin.id)["cash"] = 10000.0
+        self.eco.d["cfg"]["gov"] = 0.0
+
+        ctx = await self.invoke("!аукцион лот 1 000 Красная машина", admin)
+        self.assertIn("Старт: **1 000", self.shown(ctx))
+        lots = civic.auction_lots(self.eco, gid)
+        self.assertEqual(len(lots), 1)
+        lot = lots[0]
+        self.assertEqual((lot["name"], lot["start"]),
+                         ("Красная машина", 1000))
+
+        ctx = await self.invoke(f"!аукцион ставка {lot['id']} 1 500", admin)
+        self.assertIn("Твоя ставка: **1 500", self.shown(ctx))
+        self.assertEqual(lot["top"], 1500)
+        self.assertEqual(lot["held"], 1500)
 
 
 if __name__ == "__main__":

@@ -441,6 +441,8 @@ def election_set_role(eco: Economy, guild_id, role_id) -> int:
 
 def election_finish(eco: Economy, guild_id) -> dict:
     state = _election_state(eco, guild_id)
+    if not state["active"]:
+        raise CivicError("Сейчас нет активных выборов.")
     status = election_status(eco, guild_id)
     rows = status["candidates"]
     winner = ""

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import business
 import civic
+import events
 import market
 from economy import (AccountError, Economy, InsufficientFunds, TheftError,
                      TreasuryError, WalletError, parse_amount)
@@ -494,6 +495,114 @@ class CoreAuditRegressionsTest(Base):
         self.assertEqual(self.eco.d["cfg"]["base_m"], 210000)
         self.assertAlmostEqual(rec["money"], 211000)
         self.assertGreater(rec["infl"], 0)
+
+
+class CleanupGhostTest(Base):
+    def test_cleanup_keeps_owned_or_traded_companies(self):
+        first = "1" * 13
+        second = "2" * 13
+        ghost = "3" * 13
+        data = sample(
+            companies=[
+                company(key=first, owner=UID, total=0, held=0),
+                company(key=second, owner="", total=1000, held=600),
+                company(key=ghost, owner="", total=0, held=0),
+            ],
+            portfolios={OTHER: {second: {"qty": 600, "owner": 0,
+                                        "round": 0}}})
+        self.path.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        self.eco = Economy(self.path)
+
+        self.assertEqual(business.cleanup(self.eco), 1)
+        keys = {row["key"] for row in self.eco.d["companies"]}
+        self.assertEqual(keys, {first, second})
+        self.assertIn(second, self.eco.d["portfolios"][OTHER])
+
+
+class EscrowMetricsTest(Base):
+    def test_lottery_and_auction_escrow_stays_in_money(self):
+        guild = 777
+        account = self.eco.get_account(UID)
+        account["cash"] = 100000.0
+        self.eco.refresh_people()
+        before = self.eco.metrics(guild)["money"]
+
+        rec = civic.lottery_buy(self.eco, guild, UID, 2)
+        self.assertEqual(rec["pot"], 900)
+        self.assertAlmostEqual(self.eco.metrics(guild)["money"], before)
+
+        lot = civic.auction_create(self.eco, guild, "Тестовый лот", 1000,
+                                   days=1)
+        civic.auction_bid(self.eco, guild, UID, lot["id"], 1500)
+        self.assertAlmostEqual(self.eco.metrics(guild)["money"], before)
+        self.assertEqual(lot["held"], 1500)
+
+
+class SetPriceCacheTest(Base):
+    def test_set_price_refreshes_company_metrics(self):
+        self.eco.refresh_companies()
+        self.assertEqual(self.eco.d["co"]["price_sum"], 100.0)
+        self.assertEqual(self.eco.d["co"]["mcap"], 100000.0)
+
+        market.set_price(self.eco, BANK_KEY, "=200")
+
+        self.assertEqual(business.find(self.eco, BANK_KEY)["price"], 200)
+        self.assertEqual(self.eco.d["co"]["price_sum"], 200.0)
+        self.assertEqual(self.eco.d["co"]["mcap"], 200000.0)
+        metrics = self.eco.metrics()
+        self.assertEqual(metrics["avg_price"], 200.0)
+        self.assertEqual(metrics["mcap"], 200000.0)
+
+    def test_set_price_saturates_huge_percent(self):
+        for arg, expected in (("+1e308%", 99_999_999),
+                              ("-1e308%", 1),
+                              ("+1e307%", 99_999_999)):
+            business.find(self.eco, BANK_KEY)["price"] = 100
+            market.set_price(self.eco, BANK_KEY, arg)
+            self.assertEqual(business.find(self.eco, BANK_KEY)["price"],
+                             expected, arg)
+
+
+class DividendsPhantomOwnerTest(Base):
+    def test_owner_zero_is_not_paid(self):
+        c = self.eco.d["companies"][0]
+        c["owner"] = "0"
+        c["held"] = 200
+        self.eco.d["portfolios"] = {
+            OTHER: {BANK_KEY: {"qty": 200, "owner": 0, "round": 0}},
+            "0": {BANK_KEY: {"qty": 0, "owner": 0, "round": 0}},
+        }
+
+        rec = market.pay_dividends(self.eco, BANK_KEY, 1000)
+
+        self.assertNotIn("0", {row["uid"] for row in rec["payouts"]})
+        self.assertNotIn("0", self.eco.d["accounts"])
+        self.assertEqual(sum(row["amount"] for row in rec["payouts"]), 1000)
+        self.assertEqual(self.eco.get_account(OTHER)["cash"], 6000.0)
+        self.assertEqual(business.find(self.eco, BANK_KEY)["capital"],
+                         99000.0)
+
+
+class ElectionFinishGuardTest(Base):
+    def test_finish_requires_active_election(self):
+        guild = 777
+        with self.assertRaises(civic.CivicError):
+            civic.election_finish(self.eco, guild)
+        self.assertIsNone(civic.election_status(self.eco, guild)["last"])
+
+        civic.election_start(self.eco, guild, days=1)
+        first = civic.election_finish(self.eco, guild)
+        with self.assertRaises(civic.CivicError):
+            civic.election_finish(self.eco, guild)
+        self.assertEqual(civic.election_status(self.eco, guild)["last"], first)
+
+
+class EventsHugeHoursTest(Base):
+    def test_huge_hours_raise_range_error(self):
+        for hours in (int("9" * 310), "inf", 1e309):
+            with self.assertRaises(ValueError):
+                events.start(self.eco, 777, key="бум", hours=hours)
+        self.assertIsNone(events.current(self.eco, 777))
 
 
 if __name__ == "__main__":

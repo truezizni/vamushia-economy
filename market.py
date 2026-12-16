@@ -203,13 +203,20 @@ def set_price(eco: Economy, key: str, arg: str) -> dict:
     if not math.isfinite(value):
         raise BusinessError("Цена должна быть конечным числом.")
     delta = c["price"] * value / 100 if pct else value
-    new = _rnd(c["price"] + delta) if sign == "+" else (
-        _rnd(c["price"] - delta) if sign == "-" else _rnd(delta))
-    new = max(1, min(99_999_999, new))
+    if sign == "+":
+        raw = c["price"] + delta
+    elif sign == "-":
+        raw = c["price"] - delta
+    else:
+        raw = delta
+    if not math.isfinite(raw):
+        raw = 99_999_999.0 if raw > 0 else 1.0
+    new = max(1, min(99_999_999, _rnd(raw)))
     old = c["price"]
     c["price"] = new
     put(eco, c)
     eco.save()
+    eco.refresh_companies()
     return _msg("🛠 Цена",
                 f"┌ {EMOJI.get(c['kind'], '📦')} {c['name'].split(' / ')[0]}\n"
                 f"│ 🆔 `{c['key']}`\n├────────────\n"
@@ -376,6 +383,8 @@ def pay_dividends(eco: Economy, key: str, amount, actor=None) -> dict:
     total = num(c["total"])
     weights = {}
     owner = str(c["owner"])
+    if owner in ("", "0"):
+        owner = ""
     if total > 0:
         implicit = max(0.0, total - num(c["held"]))
         if owner and implicit > 0:

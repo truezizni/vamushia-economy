@@ -788,6 +788,15 @@ class Gov(commands.Cog):
         return all(re.fullmatch(r"[0-9]{3}(?:[.,][0-9]+)?", str(token))
                    for token in tokens[1:])
 
+    @classmethod
+    def _amount_prefix(cls, tokens) -> int:
+        """Сколько начальных слов занимает сумма: `1 500` → 2, `500` → 1."""
+        cut = 1
+        while (cut < len(tokens) - 1
+               and cls._grouped_amount(tokens[:cut + 1])):
+            cut += 1
+        return cut
+
     @staticmethod
     def _command_keys(ctx, key):
         """Родительская команда и её действие: `банк` + `банк.создать`."""
@@ -2722,10 +2731,12 @@ class Gov(commands.Cog):
                 return await ctx.send(embed=to_embed(err(
                     "Использование: `!магазин добавить <цена> <название> "
                     "[@роль]`")))
+            cut = self._amount_prefix(words)
             try:
                 mentions = ctx.message.role_mentions
                 item = civic.shop_add(
-                    self.eco, gid, " ".join(words[1:]), words[0],
+                    self.eco, gid, " ".join(words[cut:]),
+                    parse_amount(" ".join(words[:cut])),
                     mentions[0].id if mentions else 0)
             except (ValueError, WalletError, KeyError) as e:
                 return await ctx.send(embed=to_embed(err(str(e))))
@@ -2754,12 +2765,31 @@ class Gov(commands.Cog):
             if not can_use(self.eco, ctx.author, "магазин.управление"):
                 return await ctx.send(embed=to_embed(err(
                     "⛔ Нет доступа к управлению магазином.")))
+            if not rest:
+                return await ctx.send(embed=to_embed(err(
+                    "Использование: `!магазин цена <ID|название> <сумма>`")))
             words = rest.split()
-            if len(words) < 2:
+            item = None
+            price = None
+            for cut in range(len(words) - 1, 0, -1):
+                candidate = civic.shop_item(self.eco, gid,
+                                            " ".join(words[:cut]))
+                if not candidate:
+                    continue
+                try:
+                    value = parse_amount(" ".join(words[cut:]))
+                except ValueError:
+                    continue
+                if value is None:
+                    continue
+                item, price = candidate, value
+                break
+            if item is None:
                 return await ctx.send(embed=to_embed(err(
                     "Использование: `!магазин цена <ID|название> <сумма>`")))
             try:
-                item = civic.shop_set_price(self.eco, gid, words[0], words[1])
+                item = civic.shop_set_price(self.eco, gid, item["id"],
+                                            price)
             except (ValueError, WalletError) as e:
                 return await ctx.send(embed=to_embed(err(str(e))))
             return await ctx.send(embed=discord.Embed(
@@ -3370,8 +3400,10 @@ class Gov(commands.Cog):
                 days = int(words.pop())
             try:
                 mentions = ctx.message.role_mentions
+                cut = self._amount_prefix(words)
                 lot = civic.auction_create(
-                    self.eco, gid, " ".join(words[1:]), words[0],
+                    self.eco, gid, " ".join(words[cut:]),
+                    parse_amount(" ".join(words[:cut])),
                     role_id=mentions[0].id if mentions else 0,
                     days=days, by=ctx.author.id)
             except (ValueError, WalletError) as e:
@@ -3394,7 +3426,7 @@ class Gov(commands.Cog):
                 return await ctx.send(embed=to_embed(err(
                     "Использование: `!аукцион ставка <лот> <сумма>`")))
             try:
-                amount = parse_amount(words[-1])
+                amount = parse_amount(" ".join(words[1:]))
                 if amount is None:
                     raise ValueError("Укажи точную сумму ставки.")
                 rec = civic.auction_bid(
@@ -4060,7 +4092,8 @@ class Gov(commands.Cog):
                 else:
                     if len(parts) < 3:
                         return await ctx.send(embed=to_embed(err("Использование: `!биржа цена <ID> <+N|-N|=N|+N%>`")))
-                    resp = market.set_price(self.eco, parts[1], parts[2])
+                    resp = market.set_price(self.eco, parts[1],
+                                            " ".join(parts[2:]))
             elif sub in ("купить", "продать"):
                 if has_role(ctx.author, BANKRUPT_ROLE):
                     return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))

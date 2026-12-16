@@ -252,8 +252,23 @@ def delete(eco: Economy, key: str) -> dict:
 
 def cleanup(eco: Economy) -> int:
     rows = eco.d.get("companies", [])
-    keep = [c for c in rows if str(c.get("owner", "")) not in ("", "0")
-            and num(c.get("total", c.get("shares"))) > 0]
+    keep = []
+    removed = set()
+    for c in rows:
+        owner = str(c.get("owner", ""))
+        total = num(c.get("total", c.get("shares")))
+        if owner not in ("", "0") or total > 0:
+            keep.append(c)
+        else:
+            removed.add(norm_key(c.get("key")))
+    if removed:
+        portfolios = eco.d.get("portfolios", {})
+        if isinstance(portfolios, dict):
+            for pf in portfolios.values():
+                if not isinstance(pf, dict):
+                    continue
+                for key in removed:
+                    pf.pop(key, None)
     n = len(rows) - len(keep)
     eco.d["companies"] = keep
     eco.save()

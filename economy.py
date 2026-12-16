@@ -2580,6 +2580,31 @@ class Economy:
         rows.sort(key=lambda row: row["members"], reverse=True)
         return rows[:max(1, int(limit))]
 
+    def _escrow_total(self) -> float:
+        """Деньги в лотерейном фонде и удержанные ставки аукциона."""
+        total = 0.0
+        lottery = self.d.get("lottery")
+        if isinstance(lottery, dict):
+            guilds = lottery.get("guilds")
+            if isinstance(guilds, dict):
+                for state in guilds.values():
+                    if isinstance(state, dict):
+                        total += max(0.0, num(state.get("pot")))
+        auction = self.d.get("auction")
+        if isinstance(auction, dict):
+            guilds = auction.get("guilds")
+            if isinstance(guilds, dict):
+                for state in guilds.values():
+                    if not isinstance(state, dict):
+                        continue
+                    lots = state.get("lots")
+                    if not isinstance(lots, dict):
+                        continue
+                    for lot in lots.values():
+                        if isinstance(lot, dict):
+                            total += max(0.0, num(lot.get("held")))
+        return total
+
     # ---------- расчёт ----------
     def metrics(self, guild_id=None):
         c = {k: num(self.d["cfg"].get(k), v) for k, v in CFG.items()}
@@ -2601,7 +2626,10 @@ class Economy:
             cash = priv = p["rich_tot"]
         sec = c["sec_h"] + c["sec_e"] + c["sec_i"] + c["sec_ind"] + c["sec_c"] + c["sec_soc"]
         budget_total = self.budget_total()
-        M0 = cash + c["gov"] + budget_total
+        # Деньги, удерживаемые ботом в лотерейном фонде и на аукционе,
+        # всё ещё находятся в денежной массе.
+        escrow = self._escrow_total()
+        M0 = cash + c["gov"] + budget_total + escrow
         M1 = M0 + bank_total
         M2 = M1 + co["capital"] + sec + reserve
         circ = max(0.0, M2 - reserve)
