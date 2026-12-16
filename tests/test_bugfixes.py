@@ -11,10 +11,11 @@ import business
 import civic
 import market
 from economy import (AccountError, Economy, InsufficientFunds, TheftError,
-                     WalletError, parse_amount)
+                     TreasuryError, WalletError, parse_amount)
 
 UID = "1" * 18
 OTHER = "2" * 18
+ADMIN = "9" * 18
 BANK_KEY = "1234567890123"
 
 
@@ -409,6 +410,90 @@ class AccountMetricsTest(Base):
         self.eco.get_account(UID)["bank"] = 0.0
         with self.assertRaises(AccountError):
             self.eco.withdraw_from_account(UID, None)
+
+
+class CoreAuditRegressionsTest(Base):
+    def test_arrested_reserve_not_counted_twice(self):
+        self.eco.d["accounts"] = {
+            UID: {"cash": 1000.0, "bank": 0.0, "reserve": 0.0,
+                  "acct": True, "bank_id": BANK_KEY},
+        }
+        self.eco.d["rich"] = []
+        self.eco.refresh_people()
+        self.eco.arrest(UID, None)
+        self.assertEqual(self.eco.d["ppl"]["cash"], 0)
+        self.assertEqual(self.eco.d["ppl"]["reserve"], 1000)
+        self.assertEqual(self.eco.metrics()["money"], 101000)
+
+    def test_metrics_does_not_fallback_to_rich_tot_with_reserve(self):
+        self.eco.d["ppl"].update({"rich_tot": 1000, "cash": 0, "bank": 0,
+                                  "reserve": 1000})
+        self.assertEqual(self.eco.metrics()["money"], 101000)
+
+    def test_receipts_for_finds_receipt_older_than_last_100(self):
+        self.eco.allocate_article("зарплаты", 101, admin=ADMIN)
+        for _ in range(101):
+            self.eco.withdraw_article("зарплаты", 1, admin=ADMIN)
+        self.assertIsNotNone(self.eco.receipt("1"))
+        self.eco.give_receipt("1", UID)
+        rows = self.eco.receipts_for(UID, 100)
+        self.assertEqual([row["id"] for row in rows], ["1"])
+        self.assertIn("000001",
+                      self.eco.receipts_card(uid=UID)["description"])
+
+    def test_fractional_theft_fine_keeps_bank_non_negative(self):
+        for index, (cash, bank) in enumerate(((0.6, 0.0), (0.6, 0.9))):
+            with self.subTest(cash=cash, bank=bank):
+                thief_id = str(5 + index) * 18
+                thief = self.eco.get_account(thief_id)
+                thief["cash"], thief["bank"] = cash, bank
+                victim = self.eco.get_account(OTHER)
+                victim["cash"] = 10000.0
+                rec = self.eco.steal(thief_id, OTHER, 1000,
+                                     rng=lambda: 1.0)
+                self.assertFalse(rec["success"])
+                self.assertLessEqual(rec["fine"], cash + bank)
+                self.assertGreaterEqual(thief["bank"], 0.0)
+                self.assertAlmostEqual(victim["cash"],
+                                       10000.0 + rec["fine"])
+                self.assertAlmostEqual(thief["cash"] + thief["bank"],
+                                       cash + bank - rec["fine"])
+
+    def test_spend_article_prefers_longest_article_name(self):
+        self.eco.create_article("фонд", admin=ADMIN)
+        self.eco.create_article("фонд 2024", admin=ADMIN)
+        self.eco.allocate_article("фонд", 10000, admin=ADMIN)
+        self.eco.allocate_article("фонд 2024", 10000, admin=ADMIN)
+        resp = self.eco.handle("!цб статья расход фонд 2024 100 отчёт",
+                               admin=ADMIN)
+        self.assertEqual(resp["title"], "📊 Расход из статьи")
+        receipt = self.eco.receipt("1")
+        self.assertEqual(receipt["title"], "фонд 2024")
+        self.assertEqual(receipt["amount"], 100)
+        self.assertEqual(receipt["purpose"], "отчёт")
+        self.assertEqual(self.eco.article("фонд")["balance"], 10000)
+        self.assertEqual(self.eco.article("фонд 2024")["balance"], 9900)
+
+    def test_failed_emission_and_treasury_preserve_base_m(self):
+        self.eco.refresh_people()
+        with self.assertRaises(TreasuryError):
+            self.eco.emit_money("cash", -100)
+        self.assertEqual(self.eco.d["cfg"]["base_m"], 0)
+        resp = self.eco.handle("!цб эмиссия -999999", admin=ADMIN)
+        self.assertEqual(resp["title"], "🏦 Эмиссия")
+        self.assertEqual(self.eco.d["cfg"]["base_m"], 0)
+        resp = self.eco.handle("!цб казна -999999", admin=ADMIN)
+        self.assertEqual(resp["title"], "💰 Казна")
+        self.assertEqual(self.eco.d["cfg"]["base_m"], 0)
+        resp = self.eco.handle("!цб казна 0.4", admin=ADMIN)
+        self.assertEqual(resp["title"], "💰 Казна")
+        self.assertIn("не равна нулю", resp["description"])
+        self.assertEqual(self.eco.d["cfg"]["base_m"], 0)
+        self.eco.d["cfg"]["base_m"] = 0
+        rec = self.eco.emit_money("cash", 1000, admin=ADMIN)
+        self.assertEqual(self.eco.d["cfg"]["base_m"], 210000)
+        self.assertAlmostEqual(rec["money"], 211000)
+        self.assertGreater(rec["infl"], 0)
 
 
 if __name__ == "__main__":

@@ -7,3 +7,6 @@ data/gov_data.json
 data/*.lock
 .idea/
 .vscode/
+.hypothesis/
+.coverage
+htmlcov/

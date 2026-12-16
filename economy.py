@@ -344,7 +344,7 @@ class Economy:
             cit += "cit" in roles
             foreign += "for" in roles
             borrow += "borrow" in roles
-        if cash == 0 and bank == 0 and tot > 0:
+        if cash == 0 and bank == 0 and res == 0 and tot > 0:
             cash = tot
         self.d["ppl"] = {"rich_tot": tot, "rich_cnt": len(top), "rich_max": mx,
                          "cash": cash, "bank": bank, "reserve": res,
@@ -594,7 +594,7 @@ class Economy:
             available = num(thief["cash"]) + num(thief["bank"])
             fine_rate = num(self.setting(guild_id, "кража.штраф")) / 100
             fine_min = int(self.setting(guild_id, "кража.штраф_мин"))
-            fine = max(0, min(round(available),
+            fine = max(0, min(math.floor(available),
                               max(fine_min, round(amt * fine_rate))))
             from_cash = min(max(0.0, num(thief["cash"])), fine)
             thief["cash"] = num(thief["cash"]) - from_cash
@@ -1213,8 +1213,13 @@ class Economy:
 
     def receipts_for(self, uid, limit=5):
         uid = str(uid or "")
-        return [row for row in self.receipts(100)
-                if str(row.get("to") or "") == uid][:max(1, int(limit))]
+        rows = []
+        for key, raw in self._budget_state()["receipts"].items():
+            if isinstance(raw, dict) and str(raw.get("to") or "") == uid:
+                rows.append((int(key) if str(key).isdigit() else 0, raw))
+        rows.sort(key=lambda item: item[0], reverse=True)
+        count = max(1, int(limit))
+        return [dict(raw) for _, raw in rows[:count]]
 
     def give_receipt(self, ref, uid, admin=None, guild_id=0):
         rid = self._receipt_id(ref)
@@ -1343,6 +1348,43 @@ class Economy:
                 limit = int(tokens.pop())
         name = " ".join(tokens).strip()
         return name or None, limit
+
+    @staticmethod
+    def _amount_span(tokens, start):
+        """Сумма с пробелами-разделителями: `1 500` -> `"1 500"`.
+
+        Продолжаем сумму только группами по три цифры, чтобы не съесть
+        назначение платежа вида `1500 10 труб`.
+        """
+        if start >= len(tokens):
+            return None
+        first = str(tokens[start])
+        if try_num(first) is None:
+            return None
+        parts = [first]
+        index = start + 1
+        head = first.lstrip("+-")
+        if re.fullmatch(r"[0-9]{1,3}", head):
+            while (index < len(tokens)
+                   and re.fullmatch(r"[0-9]{3}", str(tokens[index]))):
+                parts.append(str(tokens[index]))
+                index += 1
+        return " ".join(parts), index
+
+    def _article_amount(self, tokens, need_tail=False):
+        """Самый длинный существующий префикс-статья и сумма после него."""
+        tokens = [str(token) for token in tokens]
+        for index in range(len(tokens) - 1, 0, -1):
+            if not self.article(" ".join(tokens[:index])):
+                continue
+            span = self._amount_span(tokens, index)
+            if not span:
+                continue
+            amount, end = span
+            if need_tail and end != len(tokens):
+                continue
+            return index, amount, end
+        return None
 
     def article_report(self, name=None, limit=10):
         limit = max(1, min(50, int(num(limit, 10) or 10)))
@@ -1505,9 +1547,6 @@ class Economy:
             raise ValueError("Сумма должна быть не равна нулю.")
         cfg = self.d["cfg"]
         counter = "cb_" + kind
-        # Фиксируем базу денежной массы до первой эмиссии, чтобы инфляция
-        # считалась от реального, а не нулевого уровня.
-        self.metrics()
         if amt < 0:
             withdraw = -amt
             issued = num(cfg.get(counter))
@@ -1518,6 +1557,9 @@ class Economy:
                 raise TreasuryError(
                     f"В казне только {fmt(self.treasury_balance())} — "
                     f"изъять {fmt(withdraw)} нельзя.")
+        # Фиксируем базу денежной массы до первой эмиссии, чтобы инфляция
+        # считалась от реального, а не нулевого уровня.
+        self.metrics()
         self.add_treasury(amt, admin=admin, reason="эмиссия:" + kind, kind=kind)
         cfg[counter] = num(cfg.get(counter)) + amt
         self.save()
@@ -2555,7 +2597,7 @@ class Economy:
                     deposits += num(raw.get("amount"))
         bank_total = bank + deposits
         priv = cash + bank_total
-        if priv == 0 and p["rich_tot"] > 0:
+        if priv == 0 and reserve == 0 and p["rich_tot"] > 0:
             cash = priv = p["rich_tot"]
         sec = c["sec_h"] + c["sec_e"] + c["sec_i"] + c["sec_ind"] + c["sec_c"] + c["sec_soc"]
         budget_total = self.budget_total()
@@ -2909,22 +2951,30 @@ class Economy:
             if first in ("добавить", "пополнить", "закинуть", "add", "+", "emit"):
                 if len(tokens) < 2:
                     return self.msg("💰 Казна", "Укажи сумму: `!цб казна +100000`.", "e74c3c")
-                raw = tokens[1]
+                raw = " ".join(tokens[1:])
             elif first in ("убрать", "изъять", "снять", "remove", "withdraw", "-"):
                 if len(tokens) < 2:
                     return self.msg("💰 Казна", "Укажи сумму: `!цб казна -50000`.", "e74c3c")
-                raw = tokens[1]
+                raw = " ".join(tokens[1:])
                 sign = -1
             else:
-                raw = tokens[0]
+                raw = " ".join(tokens)
             amount = num(raw)
             if amount < 0:
                 sign = -1
             if amount == 0:
                 return self.msg("💰 Казна", "Сумма должна быть не равна нулю.", "e74c3c")
+            change = round(abs(amount) * sign)
+            if change == 0:
+                return self.msg("💰 Казна", "Сумма должна быть не равна нулю.", "e74c3c")
+            if change < 0 and self.treasury_balance() + change < 0:
+                return self.msg(
+                    "💰 Казна",
+                    f"В казне только {fmt(self.treasury_balance())}.",
+                    "e74c3c")
             self.metrics()
             try:
-                rec = self.add_treasury(abs(amount) * sign, admin=admin,
+                rec = self.add_treasury(change, admin=admin,
                                         reason="казна", kind="treasury")
             except ValueError as e:
                 return self.msg("💰 Казна", str(e), "e74c3c")
@@ -2953,9 +3003,9 @@ class Economy:
                     return self.msg("🏦 Эмиссия",
                                     "Укажи сумму со знаком: `+100000` или `-50000`.",
                                     "e74c3c")
-                raw = tokens[1]
+                raw = " ".join(tokens[1:])
             else:
-                kind, raw = "cash", tokens[0]
+                kind, raw = "cash", " ".join(tokens)
             amount = num(raw)
             if amount == 0:
                 return self.msg("🏦 Эмиссия", "Сумма должна быть не равна нулю.",
@@ -3048,12 +3098,20 @@ class Economy:
                                     "выделить: `!цб статья выделить "
                                     f"{art['title']} <сумма>`", "2ecc71")
                 if action in ("выделить", "пополнить", "allocate"):
-                    if len(rest) < 2 or try_num(rest[-1]) is None:
+                    found = self._article_amount(rest, need_tail=True)
+                    if not found:
+                        for index in range(len(rest) - 1, 0, -1):
+                            span = self._amount_span(rest, index)
+                            if span and span[1] == len(rest):
+                                found = (index, span[0], span[1])
+                                break
+                    if not found:
                         return self.msg("📊 Статья",
                                         "`!цб статья выделить <название> <сумма>`",
                                         "e74c3c")
+                    index, amount, _ = found
                     rec = self.allocate_article(
-                        " ".join(rest[:-1]), rest[-1], admin=admin,
+                        " ".join(rest[:index]), amount, admin=admin,
                         guild_id=guild_id)
                     return self.msg("📊 Средства выделены",
                                     f"**{rec['article']['title']}** → "
@@ -3079,12 +3137,20 @@ class Economy:
                         full_name = " ".join(rest)
                         if len(rest) >= 2 and self.article(full_name):
                             name = rest
-                        elif len(rest) >= 2 and try_num(rest[-1]) is not None:
-                            amount = rest[-1]
-                            name = rest[:-1]
                         elif (len(rest) >= 2
                               and rest[-1].casefold() in ("все", "всё", "all")):
                             name = rest[:-1]
+                        else:
+                            found = self._article_amount(rest, need_tail=True)
+                            if not found:
+                                for index in range(len(rest) - 1, 0, -1):
+                                    span = self._amount_span(rest, index)
+                                    if span and span[1] == len(rest):
+                                        found = (index, span[0], span[1])
+                                        break
+                            if found:
+                                index, amount, _ = found
+                                name = rest[:index]
                     rec = self.withdraw_article(
                         " ".join(name), amount, admin=admin,
                         guild_id=guild_id, to=recipient or None)
@@ -3111,27 +3177,22 @@ class Economy:
                     return self.msg(title, desc, "2ecc71", footer)
                 if action in ("расход", "потратить", "spend"):
                     rest, recipient = _split_mentions(rest)
-                    amount_idx = None
-                    for idx in range(1, len(rest)):
-                        if try_num(rest[idx]) is None:
-                            continue
-                        if self.article(" ".join(rest[:idx])):
-                            amount_idx = idx
-                            break
-                    if amount_idx is None:
-                        for idx in range(len(rest) - 1, 0, -1):
-                            if try_num(rest[idx]) is not None:
-                                amount_idx = idx
+                    found = self._article_amount(rest)
+                    if not found:
+                        for index in range(1, len(rest)):
+                            span = self._amount_span(rest, index)
+                            if span:
+                                found = (index, span[0], span[1])
                                 break
-                    if amount_idx is None:
+                    if not found:
                         return self.msg(
                             "📊 Статья",
                             "`!цб статья расход <название> <сумма> "
                             "[@кому] [назначение]`",
                             "e74c3c")
-                    name = " ".join(rest[:amount_idx])
-                    value = rest[amount_idx]
-                    purpose = " ".join(rest[amount_idx + 1:]).strip() or "расход"
+                    index, value, end = found
+                    name = " ".join(rest[:index])
+                    purpose = " ".join(rest[end:]).strip() or "расход"
                     rec = self.spend_article(
                         name, value, purpose=purpose, admin=admin,
                         guild_id=guild_id, to=recipient or None)

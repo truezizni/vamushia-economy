@@ -1,0 +1,5 @@
+# Опциональные dev-инструменты аудита (не нужны для запуска бота).
+# Основные тесты в tests/ остаются stdlib-only.
+# Установка: python -m pip install -r requirements-dev.txt
+hypothesis>=6.100
+coverage>=7.0

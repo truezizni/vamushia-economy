@@ -778,6 +778,17 @@ class Gov(commands.Cog):
         self._tasks = set()
 
     @staticmethod
+    def _grouped_amount(tokens) -> bool:
+        """`['1', '500']` — это сумма 1 500, а не ID 1 и сумма 500."""
+        if len(tokens) < 2:
+            return False
+        first = str(tokens[0]).lstrip("+-")
+        if not (1 <= len(first) <= 3 and first.isdigit()):
+            return False
+        return all(re.fullmatch(r"[0-9]{3}(?:[.,][0-9]+)?", str(token))
+                   for token in tokens[1:])
+
+    @staticmethod
     def _command_keys(ctx, key):
         """Родительская команда и её действие: `банк` + `банк.создать`."""
         keys = [key]
@@ -809,9 +820,10 @@ class Gov(commands.Cog):
         # Кулдаун выплаты начинается только после зачисления денег.
         if key in ("работа", "зп", "бонус") and len(keys) == 1:
             return
-        # У management-подкоманд свой кулдаун: не расходуем кулдаун
-        # родительской команды на настройку (например, `!работа роли`).
-        actions = [k for k in keys if k != key and k.endswith(".управление")]
+        # У подкоманд свой кулдаун: не расходуем кулдаун родительской
+        # команды на настройку (например, `!работа роли`) или действие
+        # (`!банк создать`).
+        actions = [k for k in keys if k != key]
         cooldown_keys = actions or keys
         for current in cooldown_keys:
             wait = self.eco.cooldown_remaining(gid, ctx.author.id, current)
@@ -1087,6 +1099,51 @@ class Gov(commands.Cog):
                 return key, " ".join(words[count:]).strip()
         return None, str(text or "").strip()
 
+    @staticmethod
+    def _looks_like_access_mode(text) -> bool:
+        """Проверяет, что остаток — режим доступа, а не часть имени команды."""
+        text = str(text or "").strip()
+        if not text:
+            return False
+        low = text.casefold().replace("ё", "е")
+        if low in ("сброс", "reset", "по умолчанию", "поумолчанию", "default"):
+            return True
+        if settings.resolve_level(text):
+            return True
+        if text.startswith(("@", "<@&")):
+            return True
+        if low[0] in "+-" and len(low) > 1:
+            return True
+        words = text.split()
+        if words and words[0].casefold().replace("ё", "е") in ("роль", "role"):
+            tail = words[1:]
+            return bool(tail) and all(
+                token.startswith(("@", "<@&", "+", "-"))
+                or token.lstrip("+-").strip("<@&>").isdigit()
+                for token in tail)
+        return False
+
+    @classmethod
+    def _split_access_key(cls, text):
+        """Разбирает команду доступа, не принимая `роль @роль` за имя команды.
+
+        `!настройки доступ банк роль @роль` — это доступ к `!банк`,
+        а `!настройки доступ банк.роль @роль` — к `!банк роль`.
+        """
+        words = str(text or "").split()
+        candidates = []
+        for count in range(min(3, len(words)), 0, -1):
+            key = settings.resolve_command_key(" ".join(words[:count]))
+            if key:
+                candidates.append(
+                    (key, " ".join(words[count:]).strip()))
+        for key, rest in reversed(candidates):
+            if rest and cls._looks_like_access_mode(rest):
+                return key, rest
+        if candidates:
+            return candidates[0]
+        return None, str(text or "").strip()
+
     def settings_overview_embed(self, guild) -> discord.Embed:
         gid = guild.id
         minimum = self.eco.setting(gid, "кража.минимум")
@@ -1351,7 +1408,7 @@ class Gov(commands.Cog):
         await ctx.send(embed=e)
 
     async def settings_access(self, ctx, guild_id, text):
-        key, rest = self._split_setting_key(text, settings.resolve_command_key)
+        key, rest = self._split_access_key(text)
         if not key:
             return await ctx.send(embed=to_embed(err(
                 "Неизвестная команда. Список: `!настройки доступ`.")))
@@ -1574,7 +1631,7 @@ class Gov(commands.Cog):
         if not left:
             return await ctx.send(embed=to_embed(err("Укажи сумму числом или `все`.")))
         try:
-            amount = parse_amount(left[-1])
+            amount = parse_amount(" ".join(left))
             if release:
                 rec = self.eco.release(target.id, amount, admin=ctx.author.id)
                 desc = (f"<@{target.id}>: возвращено **{fmt(rec['amount'])}** наличными.\n"
@@ -1630,7 +1687,7 @@ class Gov(commands.Cog):
             return await ctx.send(embed=to_embed(err(
                 "Укажи сумму: `!перевод @человек <сумма>`.")))
         try:
-            amount = parse_amount(words[-1])
+            amount = parse_amount(" ".join(words))
             if amount is None:
                 raise ValueError("Укажи точную сумму, а не `все`.")
             rec = self.eco.transfer(
@@ -1998,7 +2055,7 @@ class Gov(commands.Cog):
         if sub in ("собрать", "collect", "взыскать"):
             words = rest.split()
             rate = words[0] if words else None
-            threshold = words[1] if len(words) > 1 else None
+            threshold = " ".join(words[1:]) if len(words) > 1 else None
             try:
                 rec = self.eco.collect_tax(
                     gid, admin=ctx.author.id, rate=rate, threshold=threshold)
@@ -2272,7 +2329,8 @@ class Gov(commands.Cog):
                 "Использование: `!выдать <сумма>` или `!выдать @человек <сумма>`")))
         target = ctx.message.mentions[0] if ctx.message.mentions else None
         tokens = [p for p in args.split() if not p.startswith("<@")]
-        if target is None and len(tokens) >= 2 and tokens[0].isdigit():
+        if (target is None and len(tokens) >= 2 and tokens[0].isdigit()
+                and not self._grouped_amount(tokens)):
             target = await get_member(ctx.guild, int(tokens[0]))
             if not target:
                 return await ctx.send(embed=to_embed(err(
@@ -2286,7 +2344,7 @@ class Gov(commands.Cog):
             return await ctx.send(embed=to_embed(err(
                 "Укажи сумму: `!выдать [@человек] <сумма>`")))
         try:
-            amount = parse_amount(tokens[-1])
+            amount = parse_amount(" ".join(tokens))
             if amount is None:
                 raise ValueError("Укажи сумму числом.")
             limit = int(self.eco.setting(ctx.guild.id if ctx.guild else 0,
@@ -3172,6 +3230,9 @@ class Gov(commands.Cog):
             e.set_footer(text="Закрыть вклад: !вклад закрыть")
             return await ctx.send(embed=e)
         if sub in ("закрыть", "снять", "close"):
+            if has_role(ctx.author, BANKRUPT_ROLE):
+                return await ctx.send(embed=to_embed(err(
+                    "❌ Ты банкрот. Закрытие вклада недоступно.")))
             try:
                 rec = self.eco.close_deposit(ctx.author.id)
             except (WalletError, ValueError) as e:
@@ -3871,7 +3932,7 @@ class Gov(commands.Cog):
                          "Открыть снова: `!счёт открыть`.")))
 
     @account.command(name="снять")
-    async def account_withdraw(self, ctx, amount: str = ""):
+    async def account_withdraw(self, ctx, *, amount: str = ""):
         if has_role(ctx.author, BANKRUPT_ROLE):
             return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
         if not amount:
@@ -3887,7 +3948,7 @@ class Gov(commands.Cog):
                                            description=f"Снято: **{fmt(rec['amount'])}**\nНа счету: {fmt(rec['bank'])}"))
 
     @account.command(name="пополнить")
-    async def account_deposit(self, ctx, amount: str = ""):
+    async def account_deposit(self, ctx, *, amount: str = ""):
         if has_role(ctx.author, BANKRUPT_ROLE):
             return await ctx.send(embed=to_embed(err("❌ Ты банкрот. Все экономические операции заблокированы.")))
         if not amount:
