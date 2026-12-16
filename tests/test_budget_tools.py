@@ -76,6 +76,29 @@ class BudgetToolsTest(unittest.TestCase):
         with self.assertRaises(BudgetError):
             self.eco.give_receipt("1", "")
 
+    def test_receipts_number_is_list_limit(self):
+        self.eco.allocate_article("зарплаты", 5000, admin=ADMIN)
+        self.eco.handle("!цб статья обнулить зарплаты", admin=ADMIN)
+        self.eco.allocate_article("зарплаты", 3000, admin=ADMIN)
+        self.eco.handle("!цб статья обнулить зарплаты", admin=ADMIN)
+        listing = self.eco.handle("!цб чеки 1", admin=ADMIN)
+        self.assertEqual(listing["title"], "🧾 Чеки")
+        self.assertIn("000002", listing["description"])
+        self.assertNotIn("000001", listing["description"])
+        card = self.eco.handle("!цб чек 1", admin=ADMIN)
+        self.assertEqual(card["title"], "🧾 Чек № 000001")
+
+    def test_spend_amount_with_digits_in_purpose(self):
+        self.eco.create_article("ремонт", admin=ADMIN)
+        self.eco.allocate_article("ремонт", 10000, admin=ADMIN)
+        resp = self.eco.handle(
+            "!цб статья расход ремонт 1500 закупка 10 труб", admin=ADMIN)
+        self.assertEqual(resp["title"], "📊 Расход из статьи")
+        receipt = self.eco.receipt("1")
+        self.assertEqual(receipt["amount"], 1500)
+        self.assertEqual(receipt["purpose"], "закупка 10 труб")
+        self.assertEqual(self.eco.article("ремонт")["balance"], 8500)
+
     def test_spend_article_creates_receipt_with_purpose_and_recipient(self):
         self.eco.create_article("ремонт", admin=ADMIN)
         self.eco.allocate_article("ремонт", 8000, admin=ADMIN)
@@ -117,6 +140,14 @@ class BudgetToolsTest(unittest.TestCase):
                                admin=ADMIN)
         rep = self.eco.handle("!цб статья отчёт склад 5", admin=ADMIN)
         self.assertIn("склад 5", rep["title"])
+        self.assertIn("доставка", rep["description"])
+
+    def test_report_numeric_article_name(self):
+        self.eco.create_article("50", admin=ADMIN)
+        self.eco.allocate_article("50", 1000, admin=ADMIN)
+        self.eco.spend_article("50", 100, purpose="доставка", admin=ADMIN)
+        rep = self.eco.handle("!цб статья отчёт 50", admin=ADMIN)
+        self.assertIn("Отчёт о тратах · 50", rep["title"])
         self.assertIn("доставка", rep["description"])
 
     def test_old_budget_state_gets_receipt_storage_without_conflict(self):

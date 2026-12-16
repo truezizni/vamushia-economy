@@ -95,6 +95,36 @@ class DepositTopupTest(Base):
         self.assertEqual(raw["interest"], 0)
         self.assertEqual(self.eco.treasury_balance(), gov)
 
+    def test_topup_does_not_accrue_retroactive_interest(self):
+        self.eco.open_deposit(UID, 100, 0)
+        raw = self.eco.d["deposits"][UID]
+        gov = self.eco.treasury_balance()
+        raw["last"] -= 86400
+        info = self.eco.deposit_info(UID)
+        self.assertEqual(info["interest"], 0)
+        self.assertAlmostEqual(raw["carry"], 0.5)
+        self.assertGreater(raw["last"], time.time() - 86400)
+        self.eco.topup_deposit(UID, 5000, 0)
+        raw["last"] -= 86400
+        info = self.eco.deposit_info(UID)
+        self.assertEqual(info["interest"], 26)
+        self.assertEqual(info["amount"], 5126)
+        self.assertEqual(self.eco.treasury_balance(), gov - 26)
+
+    def test_topup_rechecks_limit_after_interest(self):
+        self.eco.set_setting(0, "вклад.ставка", 1)
+        self.eco.set_setting(0, "вклад.максимум", 10000)
+        self.eco.open_deposit(UID, 9900, 0)
+        raw = self.eco.d["deposits"][UID]
+        raw["last"] -= 86400
+        gov = self.eco.treasury_balance()
+        with self.assertRaises(WalletError):
+            self.eco.topup_deposit(UID, 100, 0)
+        self.assertEqual(raw["amount"], 9999)
+        self.assertEqual(raw["interest"], 99)
+        self.assertEqual(self.eco.treasury_balance(), gov - 99)
+        self.assertEqual(self.eco.get_account(UID)["cash"], 100)
+
 
 class BusinessRefreshTest(Base):
     def test_delete_refreshes_company_metrics(self):

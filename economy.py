@@ -1336,8 +1336,10 @@ class Economy:
         tokens = list(tokens)
         limit = 10
         if tokens and tokens[-1].isdigit() and 1 <= int(tokens[-1]) <= 50:
+            full = " ".join(tokens)
             candidate = " ".join(tokens[:-1])
-            if not candidate or self.article(candidate):
+            if not self.article(full) and (not candidate
+                                           or self.article(candidate)):
                 limit = int(tokens.pop())
         name = " ".join(tokens).strip()
         return name or None, limit
@@ -2338,8 +2340,10 @@ class Economy:
     def _deposit_accrue(self, raw):
         """Начисляет проценты за полные сутки из госбюджета.
 
-        Возвращает (выплаченные_проценты, число_суток). Если казна пуста,
-        проценты не начисляются и новые деньги не создаются.
+        Дробная часть процентов копится в ``carry``, а ``last`` сдвигается
+        на все прошедшие полные сутки даже при нулевой выплате. Если казна
+        покрыла сумму лишь частично, непокрытый остаток не переносится,
+        чтобы не создавать обязательств перед вкладчиком.
         """
         now = time.time()
         last = num(raw.get("last")) or now
@@ -2347,7 +2351,10 @@ class Economy:
         if days <= 0:
             return 0, 0
         rate = num(raw.get("rate"))
-        interest = round(num(raw.get("amount")) * rate / 100 * days)
+        amount = num(raw.get("amount"))
+        carry = num(raw.get("carry"))
+        total = carry + amount * rate / 100 * days
+        interest = int(math.floor(total + 1e-9))
         paid = 0
         if interest > 0:
             paid = self._spend_gov(
@@ -2355,20 +2362,19 @@ class Economy:
                 uid=raw.get("uid"), guild_id=raw.get("guild"),
                 allow_partial=True)
             if paid > 0:
-                raw["amount"] = num(raw.get("amount")) + paid
+                raw["amount"] = amount + paid
                 raw["interest"] = num(raw.get("interest")) + paid
                 self._push_log("deposit_log", {
                     "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "uid": str(raw.get("uid") or ""), "action": "interest",
                     "amount": paid, "days": days,
                 })
-            raw["last"] = last + days * 86400
-            return paid, days
-        # Проценты округлились до нуля: не сдвигаем last, чтобы дробная
-        # часть копилась до целого в.р. При нулевой ставке двигать нечего.
-        if rate <= 0:
-            raw["last"] = last + days * 86400
-        return 0, days
+            carry = (total - paid) if paid == interest else 0.0
+        else:
+            carry = max(0.0, total)
+        raw["carry"] = carry
+        raw["last"] = last + days * 86400
+        return paid, days
 
     def deposit_info(self, uid):
         raw = self._deposit_state().get(str(uid))
@@ -2437,8 +2443,19 @@ class Economy:
         if num(raw.get("amount")) + amt > limit:
             raise WalletError(f"Максимальный вклад — {fmt(limit)}.")
         acc = self.get_account(uid)
+        available = num(acc["cash"]) + num(acc["bank"])
+        if available < amt:
+            raise InsufficientFunds(available)
+        paid, days = self._deposit_accrue(raw)
+        if num(raw.get("amount")) + amt > limit:
+            if days:
+                self.save()
+                if paid:
+                    self.refresh_people()
+            raise WalletError(
+                f"Максимальный вклад — {fmt(limit)}. "
+                "Проценты за прошедшие сутки начислены.")
         take_cash, take_bank = self._deposit_take(acc, amt)
-        self._deposit_accrue(raw)
         raw["amount"] = num(raw.get("amount")) + amt
         self._push_log("deposit_log", {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -2963,8 +2980,14 @@ class Economy:
             return self.msg(title, desc, color)
         if a1 in ("чек", "чеки", "receipt", "receipts"):
             tokens = list(args[1:])
-            if not tokens:
-                return self.receipts_card(10)
+            if not tokens or a1 in ("чеки", "receipts"):
+                tail = tokens
+                if tail and tail[0].lower() in ("список", "list"):
+                    tail = tail[1:]
+                limit = 10
+                if tail and tail[-1].isdigit():
+                    limit = max(1, min(50, int(tail[-1])))
+                return self.receipts_card(limit)
             action = tokens[0].lower()
             if action in ("список", "list"):
                 limit = 10
@@ -3089,10 +3112,17 @@ class Economy:
                 if action in ("расход", "потратить", "spend"):
                     rest, recipient = _split_mentions(rest)
                     amount_idx = None
-                    for idx in range(len(rest) - 1, 0, -1):
-                        if try_num(rest[idx]) is not None:
+                    for idx in range(1, len(rest)):
+                        if try_num(rest[idx]) is None:
+                            continue
+                        if self.article(" ".join(rest[:idx])):
                             amount_idx = idx
                             break
+                    if amount_idx is None:
+                        for idx in range(len(rest) - 1, 0, -1):
+                            if try_num(rest[idx]) is not None:
+                                amount_idx = idx
+                                break
                     if amount_idx is None:
                         return self.msg(
                             "📊 Статья",
