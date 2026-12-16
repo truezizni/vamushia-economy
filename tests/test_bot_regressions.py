@@ -17,6 +17,7 @@ else:
     import bot
     import business
     import civic
+    import market
 
 
 def make_role(role_id, name):
@@ -373,6 +374,24 @@ class BotParsingRegressionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Твоя ставка: **1 500", self.shown(ctx))
         self.assertEqual(lot["top"], 1500)
         self.assertEqual(lot["held"], 1500)
+
+
+    async def test_exchange_start_validates_days(self):
+        admin = self.admin()
+        invalid = ("0", "366", "9" * 400, "abc", "-1", "1.5")
+        for value in invalid:
+            ctx = await self.invoke(f"!биржа старт {value}", admin)
+            self.assertIn("от 1 до 365", self.shown(ctx), value)
+            self.assertFalse(
+                self.eco.d.get("market", {}).get("open_until"), value)
+
+        ctx = await self.invoke("!биржа старт 1", admin)
+        self.assertIn("Сессия на **1** дн.", self.shown(ctx))
+        self.assertTrue(market.is_open(self.eco))
+
+        ctx = await self.invoke("!биржа старт 365", admin)
+        self.assertIn("Сессия на **365** дн.", self.shown(ctx))
+        self.assertTrue(market.is_open(self.eco))
 
 
 if __name__ == "__main__":

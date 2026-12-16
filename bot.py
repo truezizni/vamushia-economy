@@ -4077,8 +4077,17 @@ class Gov(commands.Cog):
                     return await ctx.send(embed=to_embed(err(
                         "⛔ Нет доступа к управлению биржей.")))
                 if sub == "старт":
-                    if len(parts) > 1 and parts[1].isdigit():
-                        days = int(parts[1])
+                    spec = settings.VALUE_SPECS["биржа.сессия"]
+                    if len(parts) > 1:
+                        try:
+                            days = int(parts[1])
+                        except ValueError:
+                            days = 0
+                        if (not parts[1].isdigit()
+                                or not spec["min"] <= days <= spec["max"]):
+                            return await ctx.send(embed=to_embed(err(
+                                f"❌ Длительность сессии: от {spec['min']} "
+                                f"до {spec['max']} дн.")))
                     else:
                         days = int(self.eco.setting(gid, "биржа.сессия"))
                     until, start = market.open_session(self.eco, days)
